@@ -61,6 +61,14 @@ def test_partner_state_is_disclosed_when_the_partner_is_merely_poor():
     assert "vitality 62" in prompt
 
 
+def test_standing_partner_state_includes_the_authoritative_label():
+    prompt = m.build_system_prompt(_ctx(partner_state={
+        "agent_ref": "east_eve", "tile_id": "cont_a_gen_-45_-2", "downed": False,
+        "vitality": 100.0, "thirst": 0.0, "hunger": 0.6, "state": "well",
+    }))
+    assert "state well" in prompt
+
+
 def test_no_partner_state_means_no_partner_state_line():
     """The partner STATE line is what must be absent.
 

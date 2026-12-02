@@ -40,7 +40,7 @@ DANGER = "Your vitality drains while"
 
 
 def _prompt(thirst=18, hunger=0, vitality=100.0, warmth=88.0, downed=False,
-            state=None, fresh_water=0):
+            state=None, fresh_water=0, memory=None):
     body = {"thirst": thirst, "hunger": hunger, "vitality": vitality,
             "warmth": warmth, "downed": downed}
     if state is not None:
@@ -50,7 +50,7 @@ def _prompt(thirst=18, hunger=0, vitality=100.0, warmth=88.0, downed=False,
         heartbeat_number=1, position="cont_a_gen_0_0",
         observation={"self_body": body,
                      "environment": {"drinkable_water": False}},
-        memory=[], goals=[], unanswered_questions=[], world_public_objects={},
+        memory=memory or [], goals=[], unanswered_questions=[], world_public_objects={},
         habitat_allowed_tiles=[], habitat_movement_allowed=False,
         previous_action=None, timestamp_utc="t",
         inventory={"fresh_water": fresh_water},
@@ -97,9 +97,40 @@ def test_state_word_is_rendered_as_a_sentence():
     assert "collapsed" in _prompt(downed=True).lower()
 
 
-def test_well_is_not_rendered_as_noise():
-    prompt = _prompt(state="well", thirst=18, hunger=0)
-    assert "Fact: your body is well." not in prompt
+def test_well_is_a_current_fact_not_a_mechanics_briefing():
+    prompt = _prompt(state="well", thirst=0.8, hunger=0.6)
+    assert "Fact: your body is well" in prompt
+    assert "current thirst 0.8/100" in prompt
+    assert "hunger 0.6/100" in prompt
+    assert f"thirst vitality damage starts at {survival.THIRST_WEAKEN:g}" in prompt
+    assert f"hunger vitality damage starts at {survival.HUNGER_WEAKEN:g}" in prompt
+    assert "Your thirst is" not in prompt
+    assert "Your hunger is" not in prompt
+
+
+def test_current_body_fact_contradicts_false_critical_memory():
+    prompt = _prompt(
+        state="well", thirst=0.8, hunger=0.6,
+        memory=[{"type": "observation", "heartbeat": 1,
+                 "content": "Thirst critical at 0.8 and hunger critical at 0.6."}],
+    )
+    assert "Fact: your body is well" in prompt
+    assert "current thirst 0.8/100" in prompt
+    assert "hunger 0.6/100" in prompt
+    assert "vitality damage starts at 88" in prompt
+
+
+def test_hungry_body_still_discloses_low_thirst():
+    prompt = _prompt(thirst=0.8, hunger=82.4, vitality=44.2)
+    assert "Fact: your body is hungry." in prompt
+    assert "current thirst 0.8/100" in prompt
+    assert "hunger 82.4/100" in prompt
+    assert "thirst vitality damage starts at 88" in prompt
+
+
+def test_eat_menu_names_the_hunger_damage_threshold():
+    prompt = _prompt(state="well", thirst=0.8, hunger=0.6)
+    assert "Hunger rises each heartbeat; at 88+ vitality drains." in prompt
 
 
 def test_state_is_derived_when_the_field_is_absent():
@@ -122,8 +153,7 @@ def test_state_label_agrees_with_the_survival_function():
         prompt = _prompt(thirst=thirst, hunger=hunger, warmth=warmth,
                          vitality=vitality)
         if expected == "well":
-            # A well body stays silent: the word is only a WARNING channel.
-            assert "Fact: your body is well." not in prompt, expected
+            assert "Fact: your body is well" in prompt, expected
         else:
             assert f"Fact: your body is {expected}." in prompt, (expected, thirst, hunger)
 

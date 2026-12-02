@@ -91,12 +91,11 @@ class TestStarvingFacts:
         assert "edible_roots (x32)" in prompt
         assert "stone" not in prompt.split("carrying edible food")[1].split(".")[0]
 
-    def test_mild_hunger_is_quiet(self):
-        """The body does not nag below 60 — a well-fed body says
-        nothing about eating."""
+    def test_mild_hunger_has_no_eat_mechanics_briefing(self):
+        """Below 60 the long hunger briefing stays out of the prompt."""
         prompt = _prompt_for(dict(_well(), hunger=30.0))
-        assert "hunger is" not in prompt
-        assert "YOUR BODY" not in prompt
+        assert "Your hunger is" not in prompt
+        assert "eat action" not in prompt
 
     def test_freezing_states_warmth_and_fire_facts(self):
         prompt = _prompt_for(dict(_well(), warmth=12.0))
@@ -104,9 +103,12 @@ class TestStarvingFacts:
         assert "roof" in prompt
         assert "soaked" in prompt
 
-    def test_well_body_is_silent(self):
+    def test_well_body_has_no_drink_or_eat_mechanics_briefing(self):
         prompt = _prompt_for(_well())
-        assert "YOUR BODY" not in prompt
+        assert "Your thirst is" not in prompt
+        assert "Your hunger is" not in prompt
+        assert "drink action reduces" not in prompt
+        assert "eat action" not in prompt
 
 
 class TestElementsAndPrimitiveSurvival:

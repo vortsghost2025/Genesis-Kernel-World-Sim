@@ -1523,7 +1523,7 @@ Available actions:
 - plant_crop: sow 1 unit of crop resource (wild_berries, edible_roots, wild_grain) into an enclosed garden bed (requires: target_id, resource_kind, reason)
 - harvest_crop: harvest mature produce and seed units from an enclosed garden bed (requires: target_id, reason)
 - use_object: interact with a public object on your current tile (requires: target_object_id, operation; "deposit" and "extract" also require materials dict, "inspect" requires only the target, "smelt", "craft", and "cook" also require materials dict) — deposit puts materials from your belongings into the object, extract takes materials from the object into your belongings, inspect returns what the object contains, smelt converts ore to metal (only works on furnace objects), craft combines materials into tools (knives, spears, axes, baskets, pots on crafting_surface objects), cook prepares hot meals from food materials over a fire or hearth
-- eat: eat one unit of a food you are carrying (requires: resource_kind) — satisfies hunger; the observation's self_body shows your body's state, environment shows the hour and temperature
+- eat: eat one unit of a food you are carrying (requires: resource_kind) — satisfies hunger; the observation's self_body shows your body's state, environment shows the hour and temperature. Hunger rises each heartbeat; at 88+ vitality drains.
 - drink: drink water (requires: reason; optional: source, resource_kind, target_object_id) — exactly three forms work, and nothing else does. (1) From your CURRENT TILE: leave source empty, or set source to the exact word "tile"; the environment states whether your current tile is drinkable; satisfies thirst by 75. (2) From what you CARRY: set source to the exact word "carried" (or set resource_kind to "fresh_water"); satisfies thirst by 55. (3) From a VESSEL: set target_object_id to a clay_pot on your tile or the tile beside it that holds fresh_water; satisfies thirst by 55. "carried" is a source VALUE, not a name to combine: writing source "carried fresh_water" is none of those three and is refused. Thirst rises each heartbeat; at 88+ vitality drains. Rain is not a drink source.
 - attack: strike an animal standing on your tile or beside it (requires: target_id) - a deer killed drops 4 meat; a wolf struck and defeated leaves 2 meat and flees the area; a snake struck and defeated leaves 1 meat. Tools matter: spears, axes, and iron strike decisively in one blow; bare hands require two strikes. Wolves will not enter the light of a fire
 - offer_food: offer one unit of animal food to an adjacent cow or horse (requires: target_id, resource_kind, reason) - accepted animal foods are wild_berries, edible_roots, wild_apples, wild_grain, and fiber_plants
@@ -2041,9 +2041,23 @@ def build_system_prompt(context: AgentContext) -> str:
             _state = _sb.get("state")
             if not isinstance(_state, str) or not _state.strip():
                 _state = survival.vitals_state_label(_sb)
-            if _state and _state != "well":
-                _lines.append(f"Fact: your body is {_state}.")
             thirst_val = _sb.get("thirst", 18) or 0
+            hunger_val = _sb.get("hunger", 0) or 0
+            current_values = (
+                f"current thirst {thirst_val:g}/100, hunger {hunger_val:g}/100"
+            )
+            damage_thresholds = (
+                f"thirst vitality damage starts at {survival.THIRST_WEAKEN:g}; "
+                f"hunger vitality damage starts at {survival.HUNGER_WEAKEN:g}"
+            )
+            if _state == "well":
+                _lines.append(
+                    f"Fact: your body is well; {current_values}. "
+                    f"{damage_thresholds}."
+                )
+            elif _state:
+                _lines.append(f"Fact: your body is {_state}.")
+                _lines.append(f"Fact: {current_values}. {damage_thresholds}.")
             if thirst_val >= 40:
                 _lines.append(
                     f"Your thirst is {round(thirst_val)}/100."                    # The lead time hunger has always had: the world states
@@ -2094,7 +2108,6 @@ def build_system_prompt(context: AgentContext) -> str:
                         f"(distance is tiles, and you cross one tile per "
                         f"heartbeat)."
                     )
-            hunger_val = _sb.get("hunger", 0) or 0
             if hunger_val >= 60:
                 hunger_int = round(hunger_val)
                 vitality_drain_note = (
@@ -2455,7 +2468,8 @@ def build_system_prompt(context: AgentContext) -> str:
                 f"{partner_bearing}, "
                 f"vitality {partner_state.get('vitality', 100):g}, thirst "
                 f"{partner_state.get('thirst', 0):g}, hunger "
-                f"{partner_state.get('hunger', 0):g}.")
+                f"{partner_state.get('hunger', 0):g}, state "
+                f"{partner_state.get('state') or 'well'}.")
 
     build_here = getattr(context, "construction_here", {}) or {}
     if isinstance(build_here, dict) and build_here:
