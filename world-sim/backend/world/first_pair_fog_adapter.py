@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -347,14 +348,16 @@ def _geo_neighbors(tile: dict, coord_index: dict) -> list[str]:
     arithmetic, which breaks on named tiles (public-shared-center, origin
     tiles) and any future naming. The true map stores travel edges
     4-connected and bidirectional; the unlock synthesizes edges in the same
-    shape."""
+    shape. Continent is part of the key because continents share coordinates.
+    """
     coords = tile.get("coordinates") or {}
     x, y = coords.get("x"), coords.get("y")
     if x is None or y is None:
         return []
-    return [coord_index[(x + dx, y + dy)]
+    continent = str(tile.get("continent_id") or "")
+    return [coord_index[(continent, x + dx, y + dy)]
             for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
-            if (x + dx, y + dy) in coord_index]
+            if (continent, x + dx, y + dy) in coord_index]
 
 
 def _synthesized_unlock_edges(true_map: dict[str, Any],
@@ -379,7 +382,7 @@ def _synthesized_unlock_edges(true_map: dict[str, Any],
             continue
         c = t.get("coordinates") or {}
         if c.get("x") is not None and c.get("y") is not None:
-            coord_index[(c["x"], c["y"])] = t.get("tile_id")
+            coord_index[(str(t.get("continent_id") or ""), c["x"], c["y"])] = t.get("tile_id")
     edges: list[dict] = []
     seen: set[tuple[str, str]] = set()
 
@@ -397,11 +400,12 @@ def _synthesized_unlock_edges(true_map: dict[str, Any],
             str(obj.get("object_type") or ""),
             str(obj.get("object_id") or ""),
         ]).casefold()
+        key_tokens = set(re.findall(r"[a-z0-9]+", key_claim))
         stand_tile = obj.get("tile_id")
         if not stand_tile or stand_tile not in tiles_by_id:
             continue
         for biome, key in BARRIER_UNLOCK_KEYS.items():
-            if key not in key_claim:
+            if key not in key_tokens:
                 continue
             for nb_id in _geo_neighbors(tiles_by_id[stand_tile],
                                         coord_index):

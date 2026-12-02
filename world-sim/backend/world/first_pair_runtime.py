@@ -106,6 +106,7 @@ from backend.world.world_pressure import (
 )
 from backend.world.first_pair_fog_adapter import (
     FogAdapterError,
+    _synthesized_unlock_edges,
     cognition_safe_observation,
     derive_topology,
     fog_gate_active,
@@ -1486,6 +1487,38 @@ class FirstPairRuntime:
                                   "distance": int(distance)}
         return best
 
+    def _reachable_distances_from(
+        self, position: str, topology: dict | None = None,
+        require_position_allowed: bool = True,
+    ) -> dict[str, int]:
+        """BFS distances on the exact directed graph movement enforces."""
+        if not position:
+            return {}
+        try:
+            topology = topology or self._get_effective_topology()
+        except Exception:
+            return {}
+        allowed = {str(tid) for tid in topology.get("allowed_tile_ids", [])}
+        if require_position_allowed and position not in allowed:
+            return {}
+        adjacency = {
+            str(record.get("tile_id")): [str(t) for t in record.get("adjacent", [])]
+            for record in topology.get("tiles", [])
+            if isinstance(record, dict) and record.get("tile_id")
+        }
+        distances = {position: 0}
+        queue = [position]
+        cursor = 0
+        while cursor < len(queue):
+            current = queue[cursor]
+            cursor += 1
+            for neighbour in adjacency.get(current, []):
+                if neighbour not in allowed or neighbour in distances:
+                    continue
+                distances[neighbour] = distances[current] + 1
+                queue.append(neighbour)
+        return distances
+
     def _nearest_reachable_forest_for(
         self, agent_ref: str, exclude_tile_id: str = ""
     ) -> dict:
@@ -1498,7 +1531,6 @@ class FirstPairRuntime:
         """
         try:
             known = load_known_map(self._store.root, agent_ref) or {}
-            topology = self._get_effective_topology()
         except Exception:
             return {}
         tiles = known.get("known_tiles") or {}
@@ -1511,27 +1543,7 @@ class FirstPairRuntime:
             if isinstance(entry, dict)
             and self._tile_continent(str(tid)) == continent
         }
-        allowed = {str(tid) for tid in topology.get("allowed_tile_ids", [])}
-        if position not in allowed:
-            return {}
-        adjacency = {
-            str(record.get("tile_id")): [str(t) for t in record.get("adjacent", [])]
-            for record in topology.get("tiles", [])
-            if isinstance(record, dict) and record.get("tile_id")
-        }
-
-        # Breadth-first search counts real travel edges, never diagonal distance.
-        distances = {position: 0}
-        queue = [position]
-        cursor = 0
-        while cursor < len(queue):
-            current = queue[cursor]
-            cursor += 1
-            for neighbour in adjacency.get(current, []):
-                if neighbour not in allowed or neighbour in distances:
-                    continue
-                distances[neighbour] = distances[current] + 1
-                queue.append(neighbour)
+        distances = self._reachable_distances_from(position)
 
         best: dict = {}
         for tid, entry in entries.items():
@@ -2424,21 +2436,12 @@ class FirstPairRuntime:
         return best_tile, best_rung
 
     def _survey_target_for(self, agent_ref: str, position: str) -> dict:
-        """The nearest tile beside ground this agent knows but has never seen.
+        """Nearest unseen frontier by REAL travel cost, not straight-line distance.
 
-        Phase 10TI. Measured 2026-11-20: west topped the ladder (a finished
-        `stead`, rung 8) AND filled the store (28 of 28), so the standing
-        objective had nothing left to ask and the idling came back -- the SAME
-        terminal-goal shape as the rung-6 top before it, one rung higher. Patching
-        that shape rung by rung is how the ladder reached eight; the real answer
-        is a purpose that cannot complete. East keeps moving partly because it
-        carries a survey goal of its own, so the world should be able to ask for
-        one.
-
-        Derived from the agent's OWN visited tiles plus the tile graph: a frontier
-        is ground ADJACENT to somewhere they have walked -- ground whose edge they
-        can already see. No true-map knowledge of place or content is used, only
-        which adjacent tile ids exist.
+        The anchor must be reachable on the effective movement graph, and the
+        final edge must exist in the true map or in its public-object unlocks.
+        Unknown frontier tiles are eligible without being in today's allowed
+        set: their edge becomes active as soon as observation records them.
         """
         try:
             known = load_known_map(self._store.root, agent_ref) or {}
@@ -2446,44 +2449,45 @@ class FirstPairRuntime:
         except Exception:
             return {}
         known_tiles = known.get("known_tiles") or {}
-        if not known_tiles:
-            return {}
         pos_xy = self._tile_xy(str(position or ""))
-        if pos_xy is None:
+        if not known_tiles or pos_xy is None:
             return {}
-        # The continents SHARE a coordinate space, so a plain (x, y) index lets a
-        # cont_b tile answer for a cont_a agent -- measured 2026-11-20, an agent
-        # standing on cont_a_gen_-41_6 was told to survey cont_b_gen_-41_6, which
-        # is not a tile away from them, it is another world.
+        distances = self._reachable_distances_from(
+            position, require_position_allowed=False
+        )
+        if not distances:
+            return {}
         here = self._tile_continent(str(position or ""))
-        index: dict[tuple[int, int], dict] = {}
-        for rec in (true_map.get("tiles") or []):
-            if not isinstance(rec, dict):
+        by_id = {
+            str(rec.get("tile_id")): rec for rec in (true_map.get("tiles") or [])
+            if isinstance(rec, dict) and rec.get("tile_id")
+            and str(rec.get("continent_id") or "") == here
+        }
+        frontier_edges: dict[str, list[str]] = {}
+        edges = list(true_map.get("travel_edges") or [])
+        edges.extend(_synthesized_unlock_edges(true_map, self._public_object_list()))
+        for edge in edges:
+            if not isinstance(edge, dict):
                 continue
-            if str(rec.get("continent_id") or "") != here:
-                continue
-            coords = rec.get("coordinates") or {}
-            x, y = coords.get("x"), coords.get("y")
-            if isinstance(x, int) and isinstance(y, int):
-                index[(x, y)] = rec
+            frontier_edges.setdefault(str(edge.get("from_tile_id") or ""), []).append(
+                str(edge.get("to_tile_id") or "")
+            )
+
         best: dict = {}
         for tid in known_tiles:
-            xy = self._tile_xy(str(tid))
-            if xy is None:
+            if self._tile_continent(str(tid)) != here or tid not in distances:
                 continue
-            for nx, ny in ((xy[0] + 1, xy[1]), (xy[0] - 1, xy[1]),
-                           (xy[0], xy[1] + 1), (xy[0], xy[1] - 1)):
-                rec = index.get((nx, ny))
-                if rec is None or rec.get("blocks_travel"):
-                    continue
-                nid = str(rec.get("tile_id") or "")
-                if not nid or nid in known_tiles:
+            for nid in frontier_edges.get(str(tid), []):
+                rec = by_id.get(nid)
+                if rec is None or nid in known_tiles:
                     continue
                 if str(rec.get("terrain", "")).lower() == "ocean":
                     continue
-                dist = max(abs(nx - pos_xy[0]), abs(ny - pos_xy[1]))
-                if not best or dist < best["distance"]:
-                    best = {"tile_id": nid, "distance": int(dist)}
+                cost = distances[tid] + 1
+                if not best or cost < best["distance"] or (
+                    cost == best["distance"] and nid < best["tile_id"]
+                ):
+                    best = {"tile_id": nid, "distance": int(cost)}
         return best
 
     def _home_water_state_for(self, tile_id: str) -> dict:
@@ -2622,7 +2626,7 @@ class FirstPairRuntime:
                             f"Survey the ground beside what you know. "
                             f"{survey['tile_id']} is "
                             f"{bearing or str(int(survey.get('distance', 0))) + ' tiles away'} "
-                            f"and next to land you have walked, but you have "
+                            f"and next to land you have observed, but you have "
                             f"never seen it. Walk it and record what is there")
                 if goal_id is None:
                     goal_id = self._STANDING_SUPPLY_PREFIX

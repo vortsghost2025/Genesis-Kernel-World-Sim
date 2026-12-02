@@ -111,6 +111,15 @@ class TestRaftUnlock:
         )
         assert "lake" in topo["allowed_tile_ids"]
 
+    def test_crafting_surface_does_not_open_lake(self):
+        """The substring 'raft' inside 'crafting_surface' is not a raft."""
+        true_map, _ = _map_with_lake()
+        topo = derive_topology(
+            true_map, _known("shore", "lake", "far"),
+            public_objects=[_obj("bench-1", "crafting_surface", "shore")],
+        )
+        assert "lake" not in topo["allowed_tile_ids"]
+
     def test_description_is_not_the_claim(self):
         """A 'landmark' described as raft-like is not a raft. The object's
         declared type is its claim about itself — description is prose."""
@@ -199,6 +208,27 @@ class TestThicketAndRavine:
         thicket = next(t for t in topo["tiles"]
                        if t["tile_id"] == "thicket")
         assert "thicket2" not in thicket["adjacent"]
+
+
+class TestUnlockContinentIsolation:
+    def test_identical_coordinates_on_two_continents_never_share_an_edge(self):
+        tiles = [
+            dict(_tile("cont_a_fire", 0, 0), continent_id="cont_a"),
+            dict(_tile("cont_a_wall", 0, 1, terrain="forest",
+                       biome="dark_thicket", blocked=True,
+                       hazards=["impenetrable_dark"]), continent_id="cont_a"),
+            dict(_tile("cont_b_wall", 0, 1, terrain="forest",
+                       biome="dark_thicket", blocked=True,
+                       hazards=["impenetrable_dark"]), continent_id="cont_b"),
+        ]
+        true_map = {"tiles": tiles, "travel_edges": []}
+        topo = derive_topology(
+            true_map, _known("cont_a_fire", "cont_a_wall", "cont_b_wall"),
+            public_objects=[_obj("fire-1", "campfire", "cont_a_fire")],
+        )
+        fire = next(t for t in topo["tiles"] if t["tile_id"] == "cont_a_fire")
+        assert "cont_a_wall" in fire["adjacent"]
+        assert "cont_b_wall" not in fire["adjacent"]
 
 
 class TestFogStillGovernsUnlock:

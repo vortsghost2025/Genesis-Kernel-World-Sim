@@ -71,12 +71,14 @@ def test_the_objective_follows_the_agents_HOME_not_the_tile_they_stand_on(tmp_pa
     which is both wrong and the mechanism that scatters shacks."""
     rt = _runtime(tmp_path)
     rt._get_data_root = lambda: _fake_world(tmp_path)
-    away = "cont_a_gen_7_7"
+    away = "cont_a_gen_1_0"
     rt._world_state.tile_occupancy["east_adam"] = away
     _dwell(rt, HERE, "stead", _top_rung(), owner="east_adam")
     rt._world_state.public_objects[f"stead-{HERE}"]["contents"] = {
         "fresh_water": _cap(_top_rung())}
-    _known(rt, "east_adam", {HERE: {"observed_resources": []}})
+    _known(rt, "east_adam", {
+        HERE: {"observed_resources": []}, away: {"observed_resources": []},
+    })
     made = rt._ensure_standing_homestead_goal("east_adam", 100)
     assert made is not None
     assert "rung to 2" not in made.description, made.description
@@ -211,6 +213,15 @@ def _known(rt, agent_ref: str, tiles: dict) -> None:
         "hypotheses": [], "myths": [], "contact_evidence": [],
         "last_observation_tick": 1,
     }), encoding="utf-8")
+    # Fog is a two-agent gate; the route-aware survey path needs both files.
+    other = rt._store.root / "known_map_east_eve.json"
+    if agent_ref != "east_eve" and not other.exists():
+        other.write_text(json.dumps({
+            "schema_version": 1, "agent_id": "y", "known_tiles": {},
+            "known_landmarks": {}, "named_places": {}, "routes": [],
+            "hypotheses": [], "myths": [], "contact_evidence": [],
+            "last_observation_tick": 1,
+        }), encoding="utf-8")
 
 
 def _fake_world(tmp_path: Path) -> Path:
@@ -232,6 +243,18 @@ def _fake_world(tmp_path: Path) -> Path:
                 "resources": [], "hazards": [], "landmark_ids": [],
                 "blocks_travel": False,
             })
+    by_xy = {(t["coordinates"]["x"], t["coordinates"]["y"]): t for t in tiles}
+    edges = []
+    for (x, y), tile in by_xy.items():
+        for dx, dy in ((1, 0), (0, 1)):
+            neighbour = by_xy.get((x + dx, y + dy))
+            if neighbour is None or neighbour.get("blocks_travel"):
+                continue
+            for source, target in ((tile, neighbour), (neighbour, tile)):
+                edges.append({
+                    "from_tile_id": source["tile_id"],
+                    "to_tile_id": target["tile_id"], "mode": "walk",
+                })
     (root / "world" / "true_map.json").write_text(json.dumps({
         "schema_version": 1, "world_id": "test", "seed": 1,
         "continents": [{"continent_id": "cont_a", "name": "Testland"}],
@@ -239,7 +262,7 @@ def _fake_world(tmp_path: Path) -> Path:
                      "name": "Plains"}],
         "tiles": tiles,
         "landmarks": [], "resources": {}, "hazards": [], "mysteries": [],
-        "travel_edges": [],
+        "travel_edges": edges,
     }), encoding="utf-8")
     return root
 
@@ -363,6 +386,89 @@ def test_the_survey_target_is_on_the_agents_OWN_continent(tmp_path):
     assert made is not None and made.goal_id == "world-standing-homestead-survey"
     assert "cont_b" not in made.description, made.description
     assert "cont_a" in made.description, made.description
+
+
+def _true_map(root: Path) -> dict:
+    return json.loads((root / "world" / "true_map.json").read_text(encoding="utf-8"))
+
+
+def _save_true_map(root: Path, data: dict) -> None:
+    (root / "world" / "true_map.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def _block_map_tile(root: Path, tile_id: str, biome: str) -> None:
+    data = _true_map(root)
+    for tile in data["tiles"]:
+        if tile["tile_id"] == tile_id:
+            tile["blocks_travel"] = True
+            tile["biome"] = biome
+            tile["hazards"] = ["sheer_drop" if biome == "deep_ravine" else "impenetrable_dark"]
+    data["travel_edges"] = [
+        edge for edge in data["travel_edges"]
+        if tile_id not in (edge["from_tile_id"], edge["to_tile_id"])
+    ]
+    _save_true_map(root, data)
+
+
+def _known_except(root: Path, excluded: str) -> dict:
+    return {
+        tile["tile_id"]: {"observed_resources": [], "observed_hazards": tile.get("hazards", [])}
+        for tile in _true_map(root)["tiles"] if tile["tile_id"] != excluded
+    }
+
+
+def test_survey_skips_a_blocked_anchor_for_a_reachable_frontier(tmp_path):
+    rt = _runtime(tmp_path)
+    root = _fake_world(tmp_path)
+    rt._get_data_root = lambda: root
+    _block_map_tile(root, "cont_a_gen_0_1", "deep_ravine")
+    _known(rt, "east_adam", {
+        tile["tile_id"]: {"observed_resources": []}
+        for tile in _true_map(root)["tiles"]
+        if tile["tile_id"] not in {"cont_a_gen_0_2", "cont_a_gen_2_0"}
+    })
+    target = rt._survey_target_for("east_adam", HERE)
+    assert target["tile_id"] == "cont_a_gen_2_0", target
+    assert target["distance"] == 2, target
+
+
+def test_survey_distance_is_the_route_not_the_geometric_shortcut(tmp_path):
+    rt = _runtime(tmp_path)
+    root = _fake_world(tmp_path)
+    rt._get_data_root = lambda: root
+    _block_map_tile(root, "cont_a_gen_1_0", "deep_ravine")
+    _known(rt, "east_adam", _known_except(root, "cont_a_gen_1_1"))
+    target = rt._survey_target_for("east_adam", HERE)
+    assert target["tile_id"] == "cont_a_gen_1_1", target
+    assert target["distance"] == 2, target
+
+
+def test_survey_requires_any_real_frontier_edge(tmp_path):
+    rt = _runtime(tmp_path)
+    root = _fake_world(tmp_path)
+    rt._get_data_root = lambda: root
+    data = _true_map(root)
+    data["travel_edges"] = [
+        edge for edge in data["travel_edges"]
+        if edge["to_tile_id"] != "cont_a_gen_1_0"
+    ]
+    _save_true_map(root, data)
+    _known(rt, "east_adam", _known_except(root, "cont_a_gen_1_0"))
+    assert rt._survey_target_for("east_adam", HERE) == {}
+
+
+def test_survey_uses_a_bridge_unlocked_frontier(tmp_path):
+    rt = _runtime(tmp_path)
+    root = _fake_world(tmp_path)
+    rt._get_data_root = lambda: root
+    _block_map_tile(root, "cont_a_gen_0_1", "deep_ravine")
+    _known(rt, "east_adam", _known_except(root, "cont_a_gen_0_1"))
+    rt._world_state.public_objects["bridge-1"] = {
+        "object_id": "bridge-1", "object_type": "bridge", "tile_id": HERE,
+    }
+    target = rt._survey_target_for("east_adam", HERE)
+    assert target["tile_id"] == "cont_a_gen_0_1", target
+    assert target["distance"] == 1, target
 
 
 def test_a_non_dwelling_does_not_add_a_water_store(tmp_path):
