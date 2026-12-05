@@ -20,6 +20,9 @@ starvation.
   wild_grain.
 - A crop matures at age 61 heartbeats.
 - `harvest_crop` yields 4 food and clears the garden's crop, allowing replant.
+- A small `last_harvest` metadata record on the garden distinguishes food that
+  has just been harvested and needs storing from an empty bed awaiting seed;
+  it does not alter the crop, yield, or maturity mechanics.
 - Existing build, gather, plant, harvest, eat, deposit, movement, home-site,
   nearest-food, and survey code already exists.
 
@@ -81,9 +84,11 @@ The highest applicable rule determines the goal text.
 
 A growing crop does not trap the agent at home when the reserve is already 8 or
 higher: surveying is allowed while it grows. A mature crop takes priority over
-surveying so it is not abandoned. When the reserve later falls below 8, the
-garden objective reactivates for harvest/replant/restock instead of becoming a
-one-time checkbox.
+surveying so it is not abandoned. After a recorded harvest, storing the food in
+the agent's pack takes priority over planting the next crop while the reserve is
+below 8; otherwise the agent would replant forever without ever banking food.
+When the reserve later falls below 8, the garden objective reactivates for
+harvest/replant/restock instead of becoming a one-time checkbox.
 
 If no valid seed is known or held, the goal states that fact rather than
 inventing a seed location. If the water store is not full, the garden objective
@@ -111,7 +116,8 @@ New tests use temporary stores only and drive the real standing-goal helper:
 4. Empty garden with seed -> plant objective.
 5. Immature crop -> age and maturity-at-61 objective.
 6. Mature crop -> harvest objective, including when reserve is already full.
-7. Harvested crop with reserve below 8 -> deposit/restock objective.
+7. Recorded harvest with food still in the agent's pack and reserve below 8 ->
+   deposit/restock objective before replanting; the garden records `last_harvest`.
 8. Garden with reserve at least 8 and no mature crop -> existing survey goal.
 9. Reserve later falling below 8 -> garden objective reactivates.
 10. No known seed -> honest gather-seed text with no invented destination.
