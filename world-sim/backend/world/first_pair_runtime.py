@@ -2490,6 +2490,60 @@ class FirstPairRuntime:
                     best = {"tile_id": nid, "distance": int(cost)}
         return best
 
+    _HOME_FOOD_KINDS = frozenset(survival.EAT_SATISFACTION)
+    _GARDEN_SEED_KINDS = ("wild_berries", "edible_roots", "wild_grain")
+
+    def _home_garden_state_for(
+        self, agent_ref: str, tile_id: str, heartbeat_number: int
+    ) -> dict:
+        """Garden/crop state and edible food stored on or beside the home tile."""
+        home_xy = self._tile_xy(str(tile_id or ""))
+        if home_xy is None:
+            return {}
+        continent = self._tile_continent(str(tile_id or ""))
+        garden = None
+        reserve = 0
+        for _oid, rec in (self._world_state.public_objects or {}).items():
+            if not isinstance(rec, dict):
+                continue
+            if self._tile_continent(rec.get("tile_id", "")) != continent:
+                continue
+            xy = self._tile_xy(rec.get("tile_id", ""))
+            if xy is None or max(
+                abs(xy[0] - home_xy[0]), abs(xy[1] - home_xy[1])
+            ) > 1:
+                continue
+            if garden is None and "garden" in str(rec.get("object_type", "")).lower():
+                garden = rec
+            contents = rec.get("contents")
+            stock = contents if isinstance(contents, dict) else rec.get("materials", {})
+            if isinstance(stock, dict):
+                reserve += sum(
+                    int(stock.get(kind, 0) or 0)
+                    for kind in self._HOME_FOOD_KINDS
+                    if isinstance(stock.get(kind, 0), int) and stock.get(kind, 0) > 0
+                )
+        crop = (garden or {}).get("crop") or {}
+        planted = int(crop.get("planted_heartbeat", heartbeat_number) or 0)
+        age = int(heartbeat_number - planted)
+        inventory = self._get_agent_inventory(agent_ref)
+        return {
+            "home_tile": str(tile_id),
+            "garden": garden,
+            "crop_kind": str(crop.get("kind") or ""),
+            "age": age,
+            "mature": bool(crop) and age >= 61,
+            "reserve": reserve,
+            "seeds": [
+                kind for kind in self._GARDEN_SEED_KINDS
+                if int(inventory.get(kind, 0) or 0) > 0
+            ],
+            "food_held": sum(
+                int(inventory.get(kind, 0) or 0) for kind in self._HOME_FOOD_KINDS
+            ),
+            "last_harvest": (garden or {}).get("last_harvest") or {},
+        }
+
     def _home_water_state_for(self, tile_id: str) -> dict:
         """How full the home's water store is: {"held", "capacity", "cistern"}, or {}.
 
@@ -5027,6 +5081,7 @@ class FirstPairRuntime:
         yield_amount = 4
         add_to_inventory(self._store, agent_ref, crop_kind, yield_amount)
         self._record_food_birth(agent_ref, crop_kind, yield_amount, heartbeat_number)
+        obj["last_harvest"] = {"kind": crop_kind, "heartbeat": heartbeat_number}
         obj["crop"] = None
 
         return {

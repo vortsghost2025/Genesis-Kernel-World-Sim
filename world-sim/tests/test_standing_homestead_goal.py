@@ -51,6 +51,13 @@ def _runtime(tmp_path: Path) -> FirstPairRuntime:
     return rt
 
 
+def _garden(rt, tile=HERE, oid="garden-1", crop=None):
+    rt._world_state.public_objects[oid] = {
+        "object_id": oid, "object_type": "enclosed_garden", "tile_id": tile,
+        "materials": {"wood": 4, "fiber_plants": 4}, "contents": {}, "crop": crop,
+    }
+
+
 def _dwell(rt: FirstPairRuntime, tile: str, kind: str, rung: int,
            owner: str | None = None) -> None:
     obj_id = f"{kind}-{tile}"
@@ -62,6 +69,39 @@ def _dwell(rt: FirstPairRuntime, tile: str, kind: str, rung: int,
     if owner:
         rec["creator_agent_id"] = str(rt._agent_view(owner)["agent_id"])
     rt._world_state.public_objects[obj_id] = rec
+
+
+def test_home_garden_state_reads_crop_age_and_home_food_reserve(tmp_path):
+    rt = _runtime(tmp_path)
+    _garden(rt, crop={"kind": "wild_berries", "planted_heartbeat": 40})
+    rt._world_state.public_objects["store-1"] = {
+        "object_id": "store-1", "object_type": "storage", "tile_id": HERE,
+        "contents": {"wild_berries": 5, "fresh_water": 20},
+    }
+    state = rt._home_garden_state_for("east_adam", HERE, 100)
+    assert state["garden"]["object_id"] == "garden-1"
+    assert state["crop_kind"] == "wild_berries"
+    assert state["age"] == 60
+    assert state["mature"] is False
+    assert state["reserve"] == 5
+
+
+def test_home_garden_state_uses_contents_before_legacy_materials(tmp_path):
+    rt = _runtime(tmp_path)
+    _garden(rt)
+    rt._world_state.public_objects["store-1"] = {
+        "object_id": "store-1", "object_type": "storage", "tile_id": HERE,
+        "contents": {"edible_roots": 4}, "materials": {"edible_roots": 99},
+    }
+    assert rt._home_garden_state_for("east_adam", HERE, 100)["reserve"] == 4
+
+
+def test_home_garden_state_accepts_adjacent_and_ignores_distant(tmp_path):
+    rt = _runtime(tmp_path)
+    _garden(rt, tile="cont_a_gen_1_0", oid="garden-adjacent")
+    _garden(rt, tile="cont_a_gen_2_0", oid="garden-distant")
+    state = rt._home_garden_state_for("east_adam", HERE, 100)
+    assert state["garden"]["object_id"] == "garden-adjacent"
 
 
 def test_the_objective_follows_the_agents_HOME_not_the_tile_they_stand_on(tmp_path):

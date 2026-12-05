@@ -104,6 +104,9 @@ def test_garden_crop_lifecycle(tmp_path: Path):
     }, heartbeat_number=65)
     assert res_mature["status"] == "success"
     assert res_mature.get("amount_gathered", 0) >= 3
+    assert runtime._world_state.public_objects["garden-001"]["last_harvest"] == {
+        "kind": "wild_berries", "heartbeat": 65,
+    }
 
     inv = load_inventory(runtime._store).get(agent, {})
     assert inv.get("wild_berries", 0) >= 4
