@@ -170,3 +170,36 @@ def test_apply_retention_integration(tmp_path: Path, capsys):
     assert "[retention] east: pruned 14 older evidence files" in out
     remaining = list(scratch_dir.glob("lockstep_east_hb*_evidence.json"))
     assert len(remaining) == 50
+
+
+def test_byte_cap_preserves_contiguous_newest_and_protected_files(tmp_path: Path):
+    scratch = tmp_path / ".scratch" / "lockstep"
+    scratch.mkdir(parents=True)
+    completed = _create_fake_hb_files(scratch, "east", range(1, 6))
+    for evidence in completed:
+        evidence.write_bytes(b"x" * 10)
+    running = _create_fake_hb_files(scratch, "east", range(6, 7), completed=False)[0]
+    corrupt = _create_fake_hb_files(scratch, "east", range(7, 8))[0]
+    (scratch / "lockstep_east_hb7_status.json").write_text("invalid", encoding="utf-8")
+    missing = scratch / "lockstep_east_hb8_evidence.json"
+    missing.write_bytes(b"not completed")
+    west = _create_fake_hb_files(scratch, "west", range(1, 2))[0]
+
+    stats = prune_scratch_evidence(scratch, "east", keep_count=50, max_bytes=20)
+    assert stats.deleted_count == 3
+    assert stats.kept_count == 2
+    assert all(not f.exists() for f in completed[:3])
+    assert all(f.exists() for f in completed[3:] + [running, corrupt, missing, west])
+    assert prune_scratch_evidence(scratch, "east", max_bytes=20).deleted_count == 0
+
+
+def test_oversized_newest_completed_heartbeat_is_never_deleted(tmp_path: Path):
+    scratch = tmp_path / ".scratch" / "lockstep"
+    scratch.mkdir(parents=True)
+    evidence = _create_fake_hb_files(scratch, "east", range(1, 3))
+    for path in evidence:
+        path.write_bytes(b"x" * 10)
+    stats = prune_scratch_evidence(scratch, "east", max_bytes=1)
+    assert stats.deleted_count == 1
+    assert stats.kept_count == 1
+    assert evidence[-1].exists()
