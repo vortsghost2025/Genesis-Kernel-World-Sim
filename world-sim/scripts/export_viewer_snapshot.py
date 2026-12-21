@@ -147,8 +147,67 @@ def write_world_backdrop(true_map: dict, out_path: Path) -> dict | None:
 
 
 def read_json(path: Path):
-    with open(path, "rb") as f:
-        return json.load(f)
+    import time as _time
+    for attempt in range(4):
+        try:
+            with open(path, "rb") as f:
+                return json.load(f)
+        except (PermissionError, json.JSONDecodeError):
+            if attempt == 3:
+                raise
+            _time.sleep(0.05 * (2 ** attempt))
+
+
+def _project_slim_heartbeat(rec: dict) -> dict:
+    """Keep only the fields the viewer snapshot uses, dropping heavy observation blobs."""
+    return {
+        "heartbeat_number": rec.get("heartbeat_number"),
+        "timestamp_utc": rec.get("timestamp_utc", ""),
+        "action_taken": rec.get("action_taken"),
+        "action_outcomes": rec.get("action_outcomes"),
+        "world_mutations": rec.get("world_mutations"),
+    }
+
+
+def _read_slim_heartbeat_records(store: Path) -> list[dict]:
+    """Stream heartbeat_ledger.jsonl + heartbeat.json without holding full observations in RAM."""
+    by_number: dict = {}
+    order: list = []
+    ledger = store / "heartbeat_ledger.jsonl"
+    if ledger.is_file():
+        with open(ledger, "r", encoding="utf-8") as fh:
+            for line in fh:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    rec = json.loads(s)
+                except Exception:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                key = rec.get("heartbeat_number")
+                if key not in by_number:
+                    order.append(key)
+                by_number[key] = _project_slim_heartbeat(rec)
+    hb_path = store / "heartbeat.json"
+    if hb_path.is_file():
+        try:
+            data = read_json(hb_path)
+            if isinstance(data, dict) and isinstance(data.get("data"), list):
+                for rec in data["data"]:
+                    if not isinstance(rec, dict):
+                        continue
+                    key = rec.get("heartbeat_number")
+                    if key in by_number:
+                        continue
+                    by_number[key] = _project_slim_heartbeat(rec)
+                    order.append(key)
+        except Exception:
+            pass
+    out = [by_number[k] for k in order if k in by_number]
+    out.sort(key=lambda r: r.get("heartbeat_number") or 0)
+    return out
 
 
 def reconstruct_positions(heartbeats: list[dict], start_tiles: dict,
@@ -371,14 +430,14 @@ def is_agent_sheltered(agent_ref: str, world_state: dict) -> bool:
     return False
 
 
-def build_pair_snapshot(pair_name: str, store: Path, true_map: dict) -> dict | None:
+def build_pair_snapshot(pair_name: str, store: Path, true_map: dict, slim: bool = False) -> dict | None:
     """One pair's snapshot, or None if the store doesn't exist yet."""
     if not (store / "heartbeat.json").exists() or not (store / "world_state.json").exists():
         return None
 
-    # Phase 10TW: heartbeat.json is a bounded WINDOW; the LEDGER is the
-    # full history, and the cinema timeline needs every heartbeat.
-    heartbeats = read_heartbeat_records(store)
+    # Phase 10TW+: stream the append-only ledger + window while dropping heavy
+    # observation blobs so 1GB+ ledgers export in seconds without OOM.
+    heartbeats = _read_slim_heartbeat_records(store)
     world_state = read_json(store / "world_state.json")["data"]
     goals = read_json(store / "goals.json")["data"] if (store / "goals.json").exists() else []
     questions = (
@@ -532,12 +591,12 @@ def build_pair_snapshot(pair_name: str, store: Path, true_map: dict) -> dict | N
         "inventories": inventories,
         "agent_asks": agent_asks[-30:],
         "operator_messages": operator_messages,
-        "heartbeats": extract_per_heartbeat(heartbeats),
+        "heartbeats": extract_per_heartbeat(heartbeats, slim=slim),
         "position_timeline": reconstruct_positions(heartbeats, start_tiles, id_map=agent_id_map),
     }
 
 
-def extract_per_heartbeat(heartbeats: list[dict]) -> list[dict]:
+def extract_per_heartbeat(heartbeats: list[dict], slim: bool = False) -> list[dict]:
     out = []
     for hb in heartbeats:
         actions = hb.get("action_taken") or {}
@@ -550,7 +609,7 @@ def extract_per_heartbeat(heartbeats: list[dict]) -> list[dict]:
                 outcome = outcomes.get(agent_id, {}) if isinstance(outcomes, dict) else {}
                 if not isinstance(outcome, dict):
                     outcome = {}
-                slim_actions[agent_id] = {
+                entry = {
                     "type": action.get("action_type"),
                     "reason": action.get("reason", ""),
                     "target_tile": action.get("target_tile"),
@@ -569,6 +628,9 @@ def extract_per_heartbeat(heartbeats: list[dict]) -> list[dict]:
                     "outcome_status": outcome.get("status"),
                     "outcome_reason": outcome.get("reason"),
                 }
+                if slim:
+                    entry = {k: v for k, v in entry.items() if v is not None and v != ""}
+                slim_actions[agent_id] = entry
         out.append(
             {
                 "heartbeat": int(hb.get("heartbeat_number", 0)),
@@ -607,7 +669,7 @@ def main() -> int:
     pairs = {}
     for pair_name, store in PAIRS:
         gc.collect()
-        snap = build_pair_snapshot(pair_name, store, true_map)
+        snap = build_pair_snapshot(pair_name, store, true_map, slim=args.slim)
         if snap:
             pairs[pair_name] = snap
         gc.collect()
@@ -660,7 +722,10 @@ def main() -> int:
     }
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(snapshot, indent=None if args.slim else 1, ensure_ascii=False)
+    if args.slim:
+        payload = json.dumps(snapshot, separators=(",", ":"), ensure_ascii=False)
+    else:
+        payload = json.dumps(snapshot, indent=1, ensure_ascii=False)
     out_path.write_text(
         "// Auto-generated by scripts/export_viewer_snapshot.py - read-only "
         "snapshot of all living civilizations.\nwindow.VIEWER_DATA = " + payload + ";\n",

@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -573,11 +575,31 @@ def load_known_map(store_root: Path | str, agent_ref: str) -> dict[str, Any]:
 def persist_known_map(
     store_root: Path | str, agent_ref: str, known_map: dict[str, Any]
 ) -> None:
-    """Persist a per-agent known map to the living store."""
+    """Persist a per-agent known map atomically to the living store.
+
+    Uses a pid-unique temp file + flush + fsync + os.replace with Windows
+    PermissionError retry so a mid-write crash or concurrent reader can never
+    truncate a known_map file to 0 bytes.
+    """
     path = Path(store_root) / f"known_map_{agent_ref}.json"
-    path.write_text(
-        json.dumps(known_map, indent=2, sort_keys=True), newline="\n"
-    )
+    tmp_path = path.with_suffix(f".{os.getpid()}.tmp")
+    payload = json.dumps(known_map, indent=2, sort_keys=True)
+    try:
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        for attempt in range(6):
+            try:
+                os.replace(tmp_path, path)
+                break
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.005 * (2 ** attempt))
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def get_known_tile_ids(known_map: dict[str, Any]) -> set[str]:

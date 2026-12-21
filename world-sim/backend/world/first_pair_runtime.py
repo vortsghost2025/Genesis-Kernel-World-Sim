@@ -984,7 +984,12 @@ class FirstPairRuntime:
                 if pack_agent:
                     try:
                         from backend.world.first_pair_persistence import add_to_inventory
-                        add_to_inventory(self._store, pack_agent, str(act.get("kind")), amount)
+                        pack_kind = str(act.get("kind"))
+                        add_to_inventory(self._store, pack_agent, pack_kind, amount)
+                        if pack_kind in survival.SPOILAGE_LIFETIME_HB:
+                            self._record_food_birth(
+                                pack_agent, pack_kind, amount, int(state.tick or 0)
+                            )
                     except Exception:
                         pass          # kept by the final pass; never silently lost
                     else:
@@ -1869,12 +1874,12 @@ class FirstPairRuntime:
                 excess = tracked - held
                 lots = sorted(lots, key=lambda lot: lot["born_hb"])
                 while excess > 0 and lots:
-                    lot = lots[-1]
+                    lot = lots[0]
                     remove = min(excess, lot["quantity"])
                     lot["quantity"] -= remove
                     excess -= remove
                     if lot["quantity"] <= 0:
-                        lots.pop()
+                        lots.pop(0)
             ordered = sorted(lots, key=lambda lot: lot["born_hb"])
             agent_freshness[kind] = ordered
         freshness[agent_ref] = {
@@ -4455,6 +4460,41 @@ class FirstPairRuntime:
         position = self._world_state.tile_occupancy.get(agent_ref)
         vitals = self._vitals_for(agent_ref)
         thirst_now = float(vitals.get("thirst", 18.0))
+        hunger_now = float(vitals.get("hunger", 0.0))
+        # Guard against inverted-scale loops (e.g. West Eve at thirst 0.8 / hunger 100
+        # repeatedly drinking because drink succeeded and reported thirst_satisfied 55):
+        # when already fully hydrated (< 5/100) AND starving or downed, refuse honestly
+        # without wasting water and name the real bodily need.
+        if thirst_now < 5.0 and (hunger_now >= 70.0 or vitals.get("downed")):
+            clauses = [
+                f"You are already fully hydrated (thirst {thirst_now:g}/100; "
+                f"0 = fully hydrated, 100 = dehydrated). Drinking is unnecessary."
+            ]
+            if hunger_now >= 70.0:
+                inv_now = self._get_agent_inventory(agent_ref)
+                foods = [
+                    f"{k} x{n}"
+                    for k, n in sorted(inv_now.items())
+                    if isinstance(n, int) and n > 0
+                    and str(k) in survival.EAT_SATISFACTION
+                ]
+                if foods:
+                    clauses.append(
+                        f"Your hunger is {hunger_now:g}/100 (vitality drains at "
+                        f"{survival.HUNGER_WEAKEN:g}+). Eat your carried food instead: "
+                        f"{', '.join(foods)} (use action eat with resource_kind)."
+                    )
+                else:
+                    clauses.append(
+                        f"Your hunger is {hunger_now:g}/100 (vitality drains at "
+                        f"{survival.HUNGER_WEAKEN:g}+). You need food, not water."
+                    )
+            elif vitals.get("downed"):
+                clauses.append(
+                    f"Your body is recovering from collapse (vitality "
+                    f"{float(vitals.get('vitality', 0.0)):g}/{survival.RECOVERY_STAND_AT:g} to stand up)."
+                )
+            return {"status": "rejected", "reason": " ".join(clauses)}
         satisfaction = 0.0
         outcome_source = None
 

@@ -3921,6 +3921,53 @@ function createLandmarkSprite(x, z, h, scale = 1.0, withShadow = true, tintHex =
   return createGroundedProp(propTextures.landmark, w, ht, x, z, h, withShadow ? 0.52 * scale : 0, withShadow ? 0.48 * scale : 0, 0.08 * scale, tintHex);
 }
 
+function createGardenSprite(x, z, h, scale = 1.0) {
+  const s = scale;
+  const group = new THREE.Group();
+  group.position.set(x, h, z);
+  const soilMat = new THREE.MeshStandardMaterial({ color: 0x45301d, roughness: 0.98 });
+  const fenceMat = new THREE.MeshStandardMaterial({ color: 0x6b4726, roughness: 0.90 });
+  const bed = new THREE.Mesh(new THREE.BoxGeometry(1.52 * s, 0.10 * s, 1.18 * s), soilMat);
+  bed.position.y = 0.05 * s;
+  group.add(bed);
+  // Low timber enclosure rails & corner posts
+  for (const [rx, rz, rw, rd] of [
+    [0, -0.58 * s, 1.58 * s, 0.07 * s],
+    [0,  0.58 * s, 1.58 * s, 0.07 * s],
+    [-0.76 * s, 0, 0.07 * s, 1.22 * s],
+    [ 0.76 * s, 0, 0.07 * s, 1.22 * s],
+  ]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(rw, 0.22 * s, rd), fenceMat);
+    rail.position.set(rx, 0.14 * s, rz);
+    group.add(rail);
+  }
+  for (const px of [-0.76 * s, 0.76 * s]) {
+    for (const pz of [-0.58 * s, 0.58 * s]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.11 * s, 0.38 * s, 0.11 * s), fenceMat);
+      post.position.set(px, 0.19 * s, pz);
+      group.add(post);
+    }
+  }
+  // Hand-painted foliage rows inside the enclosure using shared prop textures
+  const cropTex = propTextures.roots || propTextures.berry;
+  const berryTex = propTextures.berry || cropTex;
+  for (const [cx, cz, tex, sz] of [
+    [-0.42 * s, -0.22 * s, cropTex, 0.58 * s],
+    [ 0.00 * s, -0.22 * s, berryTex, 0.62 * s],
+    [ 0.42 * s, -0.22 * s, cropTex, 0.58 * s],
+    [-0.38 * s,  0.22 * s, berryTex, 0.60 * s],
+    [ 0.38 * s,  0.22 * s, cropTex, 0.58 * s],
+  ]) {
+    if (!tex) continue;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, alphaTest: 0.4 }));
+    sp.scale.set(sz, sz * 0.92, 1);
+    sp.position.set(cx, 0.30 * s, cz);
+    group.add(sp);
+  }
+  group.userData = { kind: "garden" };
+  return group;
+}
+
 function getObjectVisualProfile(rec) {
   if (!rec) return null;
   const rawType = String(rec.object_type || rec.category || rec.id || "").toLowerCase();
@@ -4025,6 +4072,9 @@ function getObjectVisualProfile(rec) {
   }
   if (rawType.includes("well") || rawType.includes("cistern")) {
     return { id: "vis_well", category: "landmark", label: "Stone Well", color: 0x5f6769, scale: 0.9 };
+  }
+  if (rawType.includes("garden") || rawType.includes("farm") || rawType.includes("crop_bed")) {
+    return { id: "vis_garden", category: "landmark", label: "Enclosed Garden", color: 0xffffff, scale: 1.0 };
   }
   if (rawType.includes("tool") || rawType.includes("rack")) {
     return { id: "vis_tool", category: "landmark", label: "Tool Rack", color: 0xb38f5f, scale: 0.6 };
@@ -4440,6 +4490,13 @@ function updatePublicObjectsAndClearings(pn, hb) {
             } else {
               placedCampfirePositions.push({ x: ox, z: oz });
             }
+          } else if (prof && prof.id === "vis_garden") {
+            const nearLm = placedLandmarkPositions.some(p => Math.hypot(p.x - ox, p.z - oz) < 2.2);
+            if (nearLm) {
+              culledDuplicate = true;
+            } else {
+              placedLandmarkPositions.push({ x: ox, z: oz });
+            }
           } else if (cat === "landmark") {
             const nearShelter = allFinishedShelterCoords.some(p => Math.hypot(p.x - ox, p.z - oz) < 2.2)
               || placedShelterPositions.some(p => Math.hypot(p.x - ox, p.z - oz) < 2.2);
@@ -4473,6 +4530,11 @@ function updatePublicObjectsAndClearings(pn, hb) {
             // Phase 10QF: a cistern is a supply, not a shelter - it must not
             // draw as the generic shelter hut.
             propMesh = createCisternSprite(ox, oz, oh, effScale, withShadow, profTint);
+          } else if (prof && prof.id === "vis_garden") {
+            const gx = hasFinishedShelterOnTile ? (px + 1.35) : ox;
+            const gz = hasFinishedShelterOnTile ? (pz + 1.15) : oz;
+            const gh = getTerrainHeight(cid, gx, gz);
+            propMesh = createGardenSprite(gx, gz, gh, effScale);
           } else if (cat === "shelter") {
             propMesh = createShelterSprite(ox, oz, oh, effScale, withShadow, profTint, profRung);
           } else if (cat === "campfire") {

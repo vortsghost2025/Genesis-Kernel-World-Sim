@@ -120,3 +120,20 @@ def test_unknown_source_names_the_problem(tmp_path):
     out = _try(rt, {"source": "dewdrops"})
     assert out["status"] == "rejected"
     assert "Unknown drink source" in out["reason"]
+
+
+def test_drink_when_already_hydrated_refuses_and_redirects_to_food(tmp_path):
+    rt = _runtime(tmp_path)
+    add_to_inventory(rt._store, "east_adam", "fresh_water", 5)
+    add_to_inventory(rt._store, "east_adam", "wild_berries", 2)
+    rt._vitals_for("east_adam")["thirst"] = 0.8
+    rt._vitals_for("east_adam")["hunger"] = 100.0
+    out = rt._execute_action(
+        "east_adam",
+        {"action_type": "drink", "source": "carried", "resource_kind": "fresh_water"},
+        100,
+    )
+    assert out["status"] == "rejected", out
+    assert "already fully hydrated" in out["reason"]
+    assert "wild_berries x2" in out["reason"]
+    assert load_inventory(rt._store)["east_adam"]["fresh_water"] == 5

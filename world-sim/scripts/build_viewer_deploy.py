@@ -302,6 +302,7 @@ def main() -> int:
         [
             sys.executable,
             str(EXPORTER),
+            "--slim",
             "--out",
             str(DIST / "viewer_data.js"),
         ],

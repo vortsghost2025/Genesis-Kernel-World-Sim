@@ -20,7 +20,14 @@ import pytest
 WORLD_SIM = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORLD_SIM / "scripts"))
 
-from publish_viewer import ALIAS, MARKERS, assess, parse_deploy_url  # noqa: E402
+from publish_viewer import (  # noqa: E402
+    ALIAS,
+    MARKERS,
+    _is_vercel_sso_interstitial,
+    assess,
+    assess_local_bundle,
+    parse_deploy_url,
+)
 
 GOOD_HTML = "<!doctype html>" + "x" * 60_000 + "".join(MARKERS)
 
@@ -129,3 +136,29 @@ def test_a_failed_deploy_logs_the_cli_output_tail():
     src = (WORLD_SIM / "scripts" / "publish_viewer.py").read_text(encoding="utf-8")
     assert "produced no URL (rc=" in src
     assert "tail[:400]" in src
+
+
+def test_staged_deploy_uses_prod_with_skip_domain():
+    """Staging as `--prod --skip-domain --verify` keeps the live alias
+    untouched while verifying the upload via Vercel's built-in check."""
+    src = (WORLD_SIM / "scripts" / "publish_viewer.py").read_text(encoding="utf-8")
+    assert '"--prod", "--skip-domain", "--verify"' in src
+
+
+def test_assess_local_bundle_catches_missing_assets_and_accepts_good_bundle(tmp_path):
+    (tmp_path / "index.html").write_text(GOOD_HTML, encoding="utf-8")
+    ok, reasons = assess_local_bundle(tmp_path)
+    assert not ok
+    assert any("viewer_data.js" in r for r in reasons)
+
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "grass_tuft.webp").write_bytes(b"RIFF1234")
+    (tmp_path / "viewer_data.js").write_text("window.VIEWER_DATA={};", encoding="utf-8")
+    ok, reasons = assess_local_bundle(tmp_path)
+    assert ok, reasons
+
+
+def test_detects_vercel_sso_login_interstitial():
+    assert _is_vercel_sso_interstitial({"status": 200, "matched_path": "/login"})
+    assert _is_vercel_sso_interstitial({"status": 200, "final_url": "https://vercel.com/login?next=x"})
+    assert not _is_vercel_sso_interstitial({"status": 200, "matched_path": "/", "final_url": "https://example.vercel.app/"})

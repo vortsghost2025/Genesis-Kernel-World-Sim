@@ -23,6 +23,7 @@ sys.path.insert(0, str(WORLD_SIM))
 from backend.world.first_pair_persistence import (  # noqa: E402
     FirstPairPersistenceStore,
     add_to_inventory,
+    load_inventory,
 )
 from backend.world.first_pair_runtime import FirstPairRuntime  # noqa: E402
 
@@ -74,3 +75,26 @@ def test_a_water_cache_still_holds_water(tmp_path):
     rt._apply_operator_provision_queue()
     obj = rt._world_state.public_objects["op-food-1"]
     assert obj["contents"]["fresh_water"] == 4, obj
+
+
+def test_pack_food_provision_records_freshness_at_current_tick(tmp_path):
+    """Perishable food placed into an agent's pack must stamp food_freshness so
+    stale batches do not spoil the new gift to 0 on the same heartbeat."""
+    rt = _runtime(tmp_path)
+    rt._world_state.tick = 26578
+    # Simulate an ancient expired batch from long ago
+    rt._world_state.food_freshness["east_adam"] = {
+        "edible_roots": [{"born_hb": 100, "quantity": 5}]
+    }
+    p = Path(rt._store.root) / "operator_provisions_pending.json"
+    p.write_text(json.dumps({"acts": [{
+        "object_id": "op-pack-food-1", "agent_ref": "east_adam",
+        "kind": "edible_roots", "amount": 5, "into": "pack",
+        "tile_id": TILE, "reason": "test"}]}), encoding="utf-8")
+    assert rt._apply_operator_provision_queue() == 1
+    batches = rt._world_state.food_freshness["east_adam"]["edible_roots"]
+    assert any(b.get("born_hb") == 26578 and b.get("quantity") == 5 for b in batches), batches
+    # Running spoilage on the same tick must keep the newly provisioned 5 roots intact.
+    rt._age_and_spoil_world_food(26578)
+    inv = load_inventory(rt._store)
+    assert inv.get("east_adam", {}).get("edible_roots", 0) == 5, inv

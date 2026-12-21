@@ -169,6 +169,28 @@ class TestMergeIsIdempotentAndSafe:
         assert not (store / "world_state.json").exists(), (
             "merging a known map must not create or touch world state"
         )
+        leftovers = list(store.glob("*.tmp"))
+        assert leftovers == [], f"atomic persist left temp files behind: {leftovers}"
+
+    def test_persist_known_map_preserves_existing_file_on_write_error(self, tmp_path, monkeypatch):
+        """Atomic write must never truncate a valid known_map to 0 bytes if writing fails."""
+        from backend.world.first_pair_fog_adapter import persist_known_map
+        store = tmp_path / "store"
+        store.mkdir()
+        km = merge_observation(_empty_known_map("east_adam"), OBSERVATION_SEEN, 2)
+        persist_known_map(store, "east_adam", km)
+        target = store / "known_map_east_adam.json"
+        before = target.read_text(encoding="utf-8")
+
+        def boom(*_args, **_kwargs):
+            raise OSError("simulated disk full during replace")
+
+        monkeypatch.setattr("backend.world.first_pair_fog_adapter.os.replace", boom)
+        with pytest.raises(OSError):
+            persist_known_map(store, "east_adam", km)
+
+        assert target.read_text(encoding="utf-8") == before
+        assert list(store.glob("*.tmp")) == []
 
 
 class TestDegradedObservationDoesNotMerge:
