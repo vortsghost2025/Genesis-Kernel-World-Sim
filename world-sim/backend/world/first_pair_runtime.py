@@ -2389,6 +2389,8 @@ class FirstPairRuntime:
     _STANDING_SUPPLY_PREFIX = "world-standing-homestead-supplied"
     # Phase 10TI: and the objective for a home that is topped out AND supplied.
     _STANDING_SURVEY_PREFIX = "world-standing-homestead-survey"
+    # Phase 10UU: renewable food comes before the open frontier.
+    _STANDING_GARDEN_PREFIX = "world-standing-homestead-garden"
 
     @classmethod
     def _is_standing_goal(cls, goal_id) -> bool:
@@ -2401,7 +2403,8 @@ class FirstPairRuntime:
         gid = str(goal_id or "")
         return (gid.startswith(cls._STANDING_HOMESTEAD_PREFIX)
                 or gid.startswith(cls._STANDING_SUPPLY_PREFIX)
-                or gid.startswith(cls._STANDING_SURVEY_PREFIX))
+                or gid.startswith(cls._STANDING_SURVEY_PREFIX)
+                or gid.startswith(cls._STANDING_GARDEN_PREFIX))
 
     def _home_site_for(self, agent_ref: str) -> tuple[str, int]:
         """The agent's OWN best home: (tile_id, best_rung) across all they built.
@@ -2516,13 +2519,21 @@ class FirstPairRuntime:
             if garden is None and "garden" in str(rec.get("object_type", "")).lower():
                 garden = rec
             contents = rec.get("contents")
-            stock = contents if isinstance(contents, dict) else rec.get("materials", {})
-            if isinstance(stock, dict):
-                reserve += sum(
-                    int(stock.get(kind, 0) or 0)
+            materials = rec.get("materials")
+            food = 0
+            if isinstance(contents, dict):
+                food = sum(
+                    int(contents.get(kind, 0) or 0)
                     for kind in self._HOME_FOOD_KINDS
-                    if isinstance(stock.get(kind, 0), int) and stock.get(kind, 0) > 0
+                    if isinstance(contents.get(kind, 0), int) and contents.get(kind, 0) > 0
                 )
+            if not food and isinstance(materials, dict):
+                food = sum(
+                    int(materials.get(kind, 0) or 0)
+                    for kind in self._HOME_FOOD_KINDS
+                    if isinstance(materials.get(kind, 0), int) and materials.get(kind, 0) > 0
+                )
+            reserve += food
         crop = (garden or {}).get("crop") or {}
         planted = int(crop.get("planted_heartbeat", heartbeat_number) or 0)
         age = int(heartbeat_number - planted)
@@ -2666,22 +2677,84 @@ class FirstPairRuntime:
             if store:
                 filled = store["held"] >= store["capacity"]
                 if filled:
-                    # Phase 10TI: topped out AND supplied. Both of the earlier
-                    # objectives have run out, which is the terminal-goal shape
-                    # that has been patched rung by rung. Ask for something that
-                    # cannot complete instead.
-                    survey = self._survey_target_for(agent_ref, str(position))
-                    if survey:
-                        goal_id = self._STANDING_SURVEY_PREFIX
-                        bearing = _compass_offset(
-                            str(position), survey["tile_id"],
-                            int(survey.get("distance", 0)))
+                    garden_state = self._home_garden_state_for(
+                        agent_ref, str(home_tile), heartbeat_number
+                    )
+                    garden = garden_state.get("garden")
+                    crop_kind = garden_state.get("crop_kind") or ""
+                    if garden is None:
+                        goal_id = self._STANDING_GARDEN_PREFIX
                         canonical = (
-                            f"Survey the ground beside what you know. "
-                            f"{survey['tile_id']} is "
-                            f"{bearing or str(int(survey.get('distance', 0))) + ' tiles away'} "
-                            f"and next to land you have observed, but you have "
-                            f"never seen it. Walk it and record what is there")
+                            f"Establish a renewable food supply at {home_tile}: "
+                            "build enclosed_garden with wood 4 and fiber_plants 4, "
+                            "then plant and harvest crops."
+                        )
+                    elif garden_state["mature"]:
+                        goal_id = self._STANDING_GARDEN_PREFIX
+                        canonical = (
+                            f"Harvest the mature {crop_kind} in {garden['object_id']} "
+                            f"at {garden['tile_id']}."
+                        )
+                    elif (garden_state["reserve"] < 8
+                          and not crop_kind
+                          and garden_state["last_harvest"]
+                          and garden_state["food_held"] > 0):
+                        goal_id = self._STANDING_GARDEN_PREFIX
+                        canonical = (
+                            "Deposit harvested food into a container on the home "
+                            "tile or an adjacent tile until the home reserve holds "
+                            "8 units, then replant."
+                        )
+                    elif garden_state["reserve"] < 8 and not crop_kind:
+                        goal_id = self._STANDING_GARDEN_PREFIX
+                        if not garden_state["seeds"]:
+                            known_food = self._nearest_known_food_for(agent_ref) or {}
+                            seed_kinds = [
+                                kind for kind in (known_food.get("kinds") or [])
+                                if kind in self._GARDEN_SEED_KINDS
+                            ]
+                            if seed_kinds:
+                                bearing = _compass_offset(
+                                    str(position), str(known_food.get("tile_id")),
+                                    int(known_food.get("distance", 0) or 0),
+                                )
+                                canonical = (
+                                    f"Gather one valid seed first: {', '.join(seed_kinds)} "
+                                    f"at {known_food.get('tile_id')}"
+                                    f"{(' (' + bearing + ')') if bearing else ''}, "
+                                    "then plant it in the home garden."
+                                )
+                            else:
+                                canonical = (
+                                    "No valid seed is known. Gather one valid seed first: "
+                                    "wild_berries, edible_roots, or wild_grain, then "
+                                    "plant it in the home garden."
+                                )
+                        else:
+                            canonical = (
+                                f"Plant one {garden_state['seeds'][0]} seed in "
+                                f"{garden['object_id']} at {garden['tile_id']}."
+                            )
+                    elif garden_state["reserve"] < 8 and crop_kind:
+                        goal_id = self._STANDING_GARDEN_PREFIX
+                        canonical = (
+                            f"The home garden's {crop_kind} is age {garden_state['age']} "
+                            "and matures at 61 heartbeats; harvest it then and "
+                            "store food at home."
+                        )
+                    else:
+                        survey = self._survey_target_for(agent_ref, str(position))
+                        if survey:
+                            goal_id = self._STANDING_SURVEY_PREFIX
+                            bearing = _compass_offset(
+                                str(position), survey["tile_id"],
+                                int(survey.get("distance", 0)))
+                            canonical = (
+                                f"Survey the ground beside what you know. "
+                                f"{survey['tile_id']} is "
+                                f"{bearing or str(int(survey.get('distance', 0))) + ' tiles away'} "
+                                f"and next to land you have observed, but you have "
+                                f"never seen it. Walk it and record what is there")
                 if goal_id is None:
                     goal_id = self._STANDING_SUPPLY_PREFIX
                     cistern_note = (
@@ -5050,6 +5123,7 @@ class FirstPairRuntime:
             "kind": resource_kind,
             "planted_heartbeat": heartbeat_number,
         }
+        obj["last_harvest"] = None
         return {
             "status": "success",
             "action_type": "plant_crop",
@@ -6304,6 +6378,22 @@ class FirstPairRuntime:
                         ages[kind] = born_hb
                 if kind in _TOOL_DURABILITY:
                     self._sync_tool_condition(agent_ref)
+            if any(kind in self._HOME_FOOD_KINDS for kind in materials):
+                dep_xy = self._tile_xy(str(obj_tile or ""))
+                dep_cont = self._tile_continent(str(obj_tile or ""))
+                if dep_xy is not None:
+                    for rec in (self._world_state.public_objects or {}).values():
+                        if not isinstance(rec, dict) or not rec.get("last_harvest"):
+                            continue
+                        if "garden" not in str(rec.get("object_type", "")).lower():
+                            continue
+                        if self._tile_continent(rec.get("tile_id", "")) != dep_cont:
+                            continue
+                        gxy = self._tile_xy(rec.get("tile_id", ""))
+                        if gxy is not None and max(
+                            abs(gxy[0] - dep_xy[0]), abs(gxy[1] - dep_xy[1])
+                        ) <= 2:
+                            rec["last_harvest"] = None
             detail = f"Deposited {materials} into {obj_id}"
             outcome = {
                 "status": "success",

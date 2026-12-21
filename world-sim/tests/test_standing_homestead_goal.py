@@ -29,6 +29,7 @@ sys.path.insert(0, str(WORLD_SIM))
 from backend.world.first_pair_persistence import (  # noqa: E402
     FirstPairPersistenceStore,
     GoalRecord,
+    add_to_inventory,
     load_goals,
 )
 from backend.world.first_pair_runtime import (  # noqa: E402
@@ -55,6 +56,14 @@ def _garden(rt, tile=HERE, oid="garden-1", crop=None):
     rt._world_state.public_objects[oid] = {
         "object_id": oid, "object_type": "enclosed_garden", "tile_id": tile,
         "materials": {"wood": 4, "fiber_plants": 4}, "contents": {}, "crop": crop,
+    }
+
+
+def _stocked_garden(rt) -> None:
+    _garden(rt)
+    rt._world_state.public_objects["store-1"] = {
+        "object_id": "store-1", "object_type": "storage", "tile_id": HERE,
+        "contents": {"wild_berries": 8},
     }
 
 
@@ -96,6 +105,16 @@ def test_home_garden_state_uses_contents_before_legacy_materials(tmp_path):
     assert rt._home_garden_state_for("east_adam", HERE, 100)["reserve"] == 4
 
 
+def test_home_garden_state_counts_legacy_materials_when_contents_is_empty(tmp_path):
+    rt = _runtime(tmp_path)
+    _garden(rt)
+    rt._world_state.public_objects["store-1"] = {
+        "object_id": "store-1", "object_type": "storage", "tile_id": HERE,
+        "contents": {}, "materials": {"edible_roots": 3},
+    }
+    assert rt._home_garden_state_for("east_adam", HERE, 100)["reserve"] == 3
+
+
 def test_home_garden_state_accepts_adjacent_and_ignores_distant(tmp_path):
     rt = _runtime(tmp_path)
     _garden(rt, tile="cont_a_gen_1_0", oid="garden-adjacent")
@@ -119,6 +138,7 @@ def test_the_objective_follows_the_agents_HOME_not_the_tile_they_stand_on(tmp_pa
     _known(rt, "east_adam", {
         HERE: {"observed_resources": []}, away: {"observed_resources": []},
     })
+    _stocked_garden(rt)
     made = rt._ensure_standing_homestead_goal("east_adam", 100)
     assert made is not None
     assert "rung to 2" not in made.description, made.description
@@ -209,13 +229,14 @@ def test_the_supply_objective_states_the_measured_store(tmp_path):
     assert f"holds 7 of {_cap(_top_rung())}" in made.description, made.description
 
 
-def test_a_full_store_is_stated_as_full(tmp_path):
+def test_a_full_water_store_opens_the_garden_objective(tmp_path):
     rt = _runtime(tmp_path)
     _top_dwell(rt)
     rt._world_state.public_objects[f"{_top_type()}-{HERE}"]["contents"] = {
         "fresh_water": _cap(_top_rung())}
     made = rt._ensure_standing_homestead_goal("east_adam", 100)
-    assert "is FULL" in made.description, made.description
+    assert made.goal_id == "world-standing-homestead-garden"
+    assert "renewable food supply" in made.description
 
 
 def test_a_cisterns_water_is_reported_SEPARATELY_not_as_the_home_store(tmp_path):
@@ -313,6 +334,183 @@ def _topped_and_full(rt) -> None:
         "fresh_water": _cap(_top_rung())}
 
 
+def _topped_full_and_provisioned(rt) -> None:
+    _topped_and_full(rt)
+    _garden(rt)
+    rt._world_state.public_objects["home-food-store"] = {
+        "object_id": "home-food-store", "object_type": "storage",
+        "tile_id": HERE, "contents": {"wild_berries": 8},
+    }
+
+
+def test_full_water_without_garden_asks_for_a_home_garden(tmp_path):
+    rt = _runtime(tmp_path)
+    rt._get_data_root = lambda: _fake_world(tmp_path)
+    _topped_and_full(rt)
+    made = rt._ensure_standing_homestead_goal("east_adam", 100)
+    assert made.goal_id == "world-standing-homestead-garden"
+    assert "enclosed_garden" in made.description
+    assert "wood 4" in made.description and "fiber_plants 4" in made.description
+
+
+def test_empty_garden_without_seed_asks_for_seed_first(tmp_path):
+    rt = _runtime(tmp_path)
+    rt._get_data_root = lambda: _fake_world(tmp_path)
+    _topped_and_full(rt)
+    _garden(rt)
+    made = rt._ensure_standing_homestead_goal("east_adam", 100)
+    assert "gather one valid seed" in made.description.lower()
+
+
+def test_empty_garden_with_seed_asks_for_planting(tmp_path):
+    rt = _runtime(tmp_path)
+    rt._get_data_root = lambda: _fake_world(tmp_path)
+    _topped_and_full(rt)
+    _garden(rt)
+    add_to_inventory(rt._store, "east_adam", "wild_berries", 1)
+    made = rt._ensure_standing_homestead_goal("east_adam", 100)
+    assert "Plant one wild_berries seed" in made.description
+
+
+def test_immature_crop_names_age_and_maturity(tmp_path):
+    rt = _runtime(tmp_path)
+    rt._get_data_root = lambda: _fake_world(tmp_path)
+    _topped_and_full(rt)
+    _garden(rt, crop={"kind": "wild_berries", "planted_heartbeat": 40})
+    made = rt._ensure_standing_homestead_goal("east_adam", 100)
+    assert "age 60" in made.description
+    assert "matures at 61" in made.description
+
+
+def test_mature_crop_takes_priority_over_survey(tmp_path):
+    rt = _runtime(tmp_path)
+    rt._get_data_root = lambda: _fake_world(tmp_path)
+    _topped_and_full(rt)
+    _garden(rt, crop={"kind": "wild_berries", "planted_heartbeat": 20})
+    rt._world_state.public_objects["store-1"] = {
+        "object_id": "store-1", "object_type": "storage", "tile_id": HERE,
+        "contents": {"wild_berries": 8},
+    }
+    _known(rt, "east_adam", {HERE: {"observed_resources": []}})
+    made = rt._ensure_standing_homestead_goal("east_adam", 100)
+    assert "Harvest the mature wild_berries" in made.description
+    assert made.goal_id == "world-standing-homestead-garden"
+
+
+def test_harvested_food_is_stored_before_replanting(tmp_path):
+    rt = _runtime(tmp_path)
+    rt._get_data_root = lambda: _fake_world(tmp_path)
+    _topped_and_full(rt)
+    _garden(rt)
+    rt._world_state.public_objects["garden-1"]["last_harvest"] = {
+        "kind": "wild_berries", "heartbeat": 90,
+    }
+    add_to_inventory(rt._store, "east_adam", "wild_berries", 4)
+    made = rt._ensure_standing_homestead_goal("east_adam", 100)
+    assert "Deposit harvested food" in made.description
+    assert "then replant" in made.description
+
+
+def test_garden_and_stocked_reserve_allow_survey(tmp_path):
+    rt = _runtime(tmp_path)
+    rt._get_data_root = lambda: _fake_world(tmp_path)
+    _topped_and_full(rt)
+    _garden(rt, crop={"kind": "wild_berries", "planted_heartbeat": 95})
+    rt._world_state.public_objects["store-1"] = {
+        "object_id": "store-1", "object_type": "storage", "tile_id": HERE,
+        "contents": {"wild_berries": 8},
+    }
+    _known(rt, "east_adam", {HERE: {"observed_resources": []}})
+    made = rt._ensure_standing_homestead_goal("east_adam", 100)
+    assert made.goal_id == "world-standing-homestead-survey"
+
+
+def test_garden_objective_reactivates_when_reserve_runs_down(tmp_path):
+    rt = _runtime(tmp_path)
+    rt._get_data_root = lambda: _fake_world(tmp_path)
+    _topped_and_full(rt)
+    _garden(rt)
+    store = {
+        "object_id": "store-1", "object_type": "storage", "tile_id": HERE,
+        "contents": {"wild_berries": 8},
+    }
+    rt._world_state.public_objects["store-1"] = store
+    _known(rt, "east_adam", {HERE: {"observed_resources": []}})
+    first = rt._ensure_standing_homestead_goal("east_adam", 100)
+    assert first.goal_id == "world-standing-homestead-survey"
+    store["contents"]["wild_berries"] = 2
+    made = rt._ensure_standing_homestead_goal("east_adam", 101)
+    assert made.goal_id == "world-standing-homestead-garden"
+
+
+def test_no_known_seed_is_honest_and_invents_no_destination(tmp_path):
+    rt = _runtime(tmp_path)
+    rt._get_data_root = lambda: _fake_world(tmp_path)
+    _topped_and_full(rt)
+    _garden(rt)
+    made = rt._ensure_standing_homestead_goal("east_adam", 100)
+    assert "No valid seed is known" in made.description
+    assert "nearest" not in made.description.lower()
+
+
+def test_the_garden_objective_is_model_proof(tmp_path):
+    rt = _runtime(tmp_path)
+    rt._get_data_root = lambda: _fake_world(tmp_path)
+    _topped_and_full(rt)
+    made = rt._ensure_standing_homestead_goal("east_adam", 100)
+    assert made is not None and made.goal_id == "world-standing-homestead-garden"
+    agent_id = str(rt._agent_view("east_adam")["agent_id"])
+    before = (made.status, made.description)
+    rt._apply_model_goal_updates([{
+        "goal_id": "world-standing-homestead-garden", "agent_id": agent_id,
+        "description": "gather berries", "status": "completed"}], 101)
+    assert (made.status, made.description) == before
+
+
+def test_depositing_harvested_food_clears_last_harvest_so_next_seed_can_be_planted(tmp_path):
+    rt = _runtime(tmp_path)
+    rt._get_data_root = lambda: _fake_world(tmp_path)
+    _topped_and_full(rt)
+    _garden(rt)
+    rt._world_state.public_objects["garden-1"]["last_harvest"] = {
+        "kind": "wild_berries", "heartbeat": 90,
+    }
+    rt._world_state.public_objects["store-1"] = {
+        "object_id": "store-1", "object_type": "storage", "tile_id": HERE,
+        "contents": {},
+    }
+    add_to_inventory(rt._store, "east_adam", "wild_berries", 4)
+    res = rt._execute_use_object("east_adam", {
+        "target_object_id": "store-1", "operation": "deposit",
+        "materials": {"wild_berries": 3},
+    }, heartbeat_number=95)
+    assert res["status"] == "success"
+    assert rt._world_state.public_objects["garden-1"]["last_harvest"] is None
+    made = rt._ensure_standing_homestead_goal("east_adam", 100)
+    assert made is not None and made.goal_id == "world-standing-homestead-garden"
+    assert "Plant one wild_berries seed" in made.description
+
+
+def test_planting_crop_clears_stale_last_harvest_and_shows_crop_age(tmp_path):
+    rt = _runtime(tmp_path)
+    rt._get_data_root = lambda: _fake_world(tmp_path)
+    _topped_and_full(rt)
+    _garden(rt)
+    rt._world_state.public_objects["garden-1"]["last_harvest"] = {
+        "kind": "wild_berries", "heartbeat": 90,
+    }
+    add_to_inventory(rt._store, "east_adam", "wild_berries", 2)
+    res = rt._execute_plant_crop("east_adam", {
+        "target_id": "garden-1", "resource_kind": "wild_berries",
+        "reason": "replant",
+    }, heartbeat_number=95)
+    assert res["status"] == "success"
+    assert rt._world_state.public_objects["garden-1"]["last_harvest"] is None
+    made = rt._ensure_standing_homestead_goal("east_adam", 100)
+    assert made is not None and made.goal_id == "world-standing-homestead-garden"
+    assert "age 5" in made.description and "matures at 61" in made.description
+
+
 def test_a_topped_out_AND_supplied_home_is_asked_to_SURVEY(tmp_path):
     """Phase 10TI: measured 2026-11-20, west finished a `stead` (rung 8) AND
     filled its store (28 of 28), so both earlier objectives had run out and the
@@ -320,7 +518,7 @@ def test_a_topped_out_AND_supplied_home_is_asked_to_SURVEY(tmp_path):
     is a purpose that cannot complete."""
     rt = _runtime(tmp_path)
     rt._get_data_root = lambda: _fake_world(tmp_path)
-    _topped_and_full(rt)
+    _topped_full_and_provisioned(rt)
     _known(rt, "east_adam", {HERE: {"observed_resources": []}})
     made = rt._ensure_standing_homestead_goal("east_adam", 100)
     assert made is not None
@@ -332,7 +530,7 @@ def test_a_topped_out_AND_supplied_home_is_asked_to_SURVEY(tmp_path):
 def test_the_survey_target_is_ground_beside_what_they_know(tmp_path):
     rt = _runtime(tmp_path)
     rt._get_data_root = lambda: _fake_world(tmp_path)
-    _topped_and_full(rt)
+    _topped_full_and_provisioned(rt)
     _known(rt, "east_adam", {HERE: {"observed_resources": []}})
     made = rt._ensure_standing_homestead_goal("east_adam", 100)
     assert made is not None and made.goal_id == "world-standing-homestead-survey"
@@ -346,7 +544,7 @@ def test_a_frontier_is_not_named_twice_for_the_same_agent(tmp_path):
     they have walked it -- idempotent by goal id, not by re-picking."""
     rt = _runtime(tmp_path)
     rt._get_data_root = lambda: _fake_world(tmp_path)
-    _topped_and_full(rt)
+    _topped_full_and_provisioned(rt)
     _known(rt, "east_adam", {HERE: {"observed_resources": []}})
     first = rt._ensure_standing_homestead_goal("east_adam", 100)
     second = rt._ensure_standing_homestead_goal("east_adam", 101)
@@ -359,7 +557,7 @@ def test_with_no_known_ground_it_falls_back_to_the_supply_objective(tmp_path):
     """No frontier means no survey: the world must not invent one."""
     rt = _runtime(tmp_path)
     rt._get_data_root = lambda: _fake_world(tmp_path)
-    _topped_and_full(rt)
+    _topped_full_and_provisioned(rt)
     made = rt._ensure_standing_homestead_goal("east_adam", 100)
     assert made is not None
     assert made.goal_id == "world-standing-homestead-supplied", made.goal_id
@@ -371,7 +569,7 @@ def test_a_missing_true_map_falls_back_instead_of_crashing(tmp_path):
     raise -- which is exactly what made the first version of these tests fail."""
     rt = _runtime(tmp_path)
     rt._get_data_root = lambda: tmp_path / "nowhere"
-    _topped_and_full(rt)
+    _topped_full_and_provisioned(rt)
     _known(rt, "east_adam", {HERE: {"observed_resources": []}})
     made = rt._ensure_standing_homestead_goal("east_adam", 100)
     assert made is not None
@@ -391,9 +589,10 @@ def test_a_store_that_is_not_full_still_asks_for_water(tmp_path):
 def test_the_survey_objective_is_model_proof(tmp_path):
     rt = _runtime(tmp_path)
     rt._get_data_root = lambda: _fake_world(tmp_path)
-    _topped_and_full(rt)
+    _topped_full_and_provisioned(rt)
     _known(rt, "east_adam", {HERE: {"observed_resources": []}})
     made = rt._ensure_standing_homestead_goal("east_adam", 100)
+    assert made is not None and made.goal_id == "world-standing-homestead-survey"
     agent_id = str(rt._agent_view("east_adam")["agent_id"])
     before = (made.status, made.description)
     rt._apply_model_goal_updates([{
@@ -420,7 +619,7 @@ def test_the_survey_target_is_on_the_agents_OWN_continent(tmp_path):
                           "name": "Plains"})
     p.write_text(json.dumps(tm), encoding="utf-8")
     rt._get_data_root = lambda: root
-    _topped_and_full(rt)
+    _topped_full_and_provisioned(rt)
     _known(rt, "east_adam", {HERE: {"observed_resources": []}})
     made = rt._ensure_standing_homestead_goal("east_adam", 100)
     assert made is not None and made.goal_id == "world-standing-homestead-survey"
