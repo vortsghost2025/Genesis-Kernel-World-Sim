@@ -133,6 +133,20 @@ def test_eat_menu_names_the_hunger_damage_threshold():
     assert "Hunger rises each heartbeat; at 88+ vitality drains." in prompt
 
 
+def test_body_fact_states_zero_to_hundred_scale_polarity():
+    for prompt in (
+        _prompt(state="well", thirst=0.8, hunger=0.6),
+        _prompt(thirst=0.8, hunger=82.4, vitality=44.2),
+    ):
+        assert "0 = fully hydrated / not hungry, 100 = severe; lower is better" in prompt
+
+
+def test_drink_and_eat_menu_state_scale_direction():
+    prompt = _prompt(state="well", thirst=0.8, hunger=0.6)
+    assert "Scale: 0 = fully hydrated, 100 = dehydrated; drinking lowers thirst toward 0." in prompt
+    assert "Scale: 0 = full, 100 = starving; eating lowers hunger toward 0." in prompt
+
+
 def test_state_is_derived_when_the_field_is_absent():
     """`self_body.state` is a cached copy. If an older observation lacks it,
     the word is recomputed from the numbers rather than dropped on the floor."""
