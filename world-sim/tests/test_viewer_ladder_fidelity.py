@@ -76,3 +76,16 @@ def test_the_top_rung_is_actually_in_the_table():
     top = max(rec["rung"] for rec in _STRUCTURE_RUNGS.values())
     assert top in {e["rung"] for e in table.values()}, \
         f"the highest rung ({top}) is not in the viewer's table"
+
+
+def test_distinct_building_tier_sprites_exist_and_are_wired():
+    """Lean-to, cabin/hut, house, and longhouse must use distinct tier sprites
+    rather than stamping overlapping copies of one cottage."""
+    html = VIEWER.read_text(encoding="utf-8")
+    assets = WORLD_SIM / "viewer" / "prototype" / "assets"
+    for fname in ("shelter_leanto.png", "shelter_hut.png", "shelter_house.png", "shelter_longhouse.png"):
+        assert (assets / fname).is_file(), f"missing tier sprite asset: {fname}"
+        assert f"./assets/{fname}" in html, f"tier sprite not wired in viewer: {fname}"
+    # Cistern (rung 6) must sort after finished roofed homes on the same tile so
+    # a longhouse (rung 5) is never demoted to cluster index i>0 and shrunk.
+    assert 'const aCistern = (pa && pa.id === "vis_cistern") ? 1 : 0;' in html

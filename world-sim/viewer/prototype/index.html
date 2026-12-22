@@ -3195,7 +3195,10 @@ scene.add(objectGroups.cont_b);
 const propTextures = {
   tree: loadSpriteTexture("./assets/tree_cluster.png"),
   cave: loadSpriteTexture("./assets/cave_mouth.png"),
+  leanto: loadSpriteTexture("./assets/shelter_leanto.png"),
   shelter: loadSpriteTexture("./assets/shelter_hut.png"),
+  house: loadSpriteTexture("./assets/shelter_house.png"),
+  longhouse: loadSpriteTexture("./assets/shelter_longhouse.png"),
   campfire: loadSpriteTexture("./assets/campfire.png"),
   boulder: loadSpriteTexture("./assets/boulder_rock.png"),
   berry: loadSpriteTexture("./assets/berry_bush.png"),
@@ -3603,11 +3606,11 @@ function createCisternSprite(x, z, h, scale = 1.0, withShadow = true, tintHex = 
   group.position.set(x, h, z);
 
   const stoneMat = new THREE.MeshStandardMaterial({
-    color: tintHex, roughness: 0.95, metalness: 0.0,
+    color: 0x6b7066, roughness: 0.96, metalness: 0.0,
   });
   const waterMat = new THREE.MeshStandardMaterial({
-    color: 0x2f5d6b, roughness: 0.24, metalness: 0.06,
-    transparent: true, opacity: 0.88,
+    color: 0x204754, roughness: 0.28, metalness: 0.05,
+    transparent: true, opacity: 0.92,
   });
 
   // The rim: a short, wide stone curb sunk into the ground.
@@ -3646,50 +3649,62 @@ function createCisternSprite(x, z, h, scale = 1.0, withShadow = true, tintHex = 
 
 function createShelterSprite(x, z, h, scale = 1.0, withShadow = true, tintHex = 0xffffff, rung = 1) {
   const s = EXTERIOR_SHELTER_SCALE * scale;
-  const w = 5.4 * s;
-  const ht = 4.4 * s;
-  const group = createGroundedProp(propTextures.shelter, w, ht, x, z, h, withShadow ? 2.4 * s : 0, withShadow ? 2.2 * s : 0, 0.18 * s, 0xffffff);
   const rNum = Number(rung) || 1;
-  if (rNum >= 4) {
-    const addSpritePart = (tex, wx, wy, wz, sw, sh) => {
-      if (!tex) return;
-      const mat = new THREE.SpriteMaterial({ map: tex, color: 0xffffff, transparent: true, alphaTest: 0.42 });
+  let tex = propTextures.shelter;
+  let w = 5.4 * s;
+  let ht = 4.4 * s;
+  let shadowRx = 2.4 * s;
+  let shadowRz = 2.2 * s;
+  let sink = 0.18 * s;
+
+  if (rNum <= 1) {
+    // Rung 1 (Lean-To / basic shelter): compact open timber camp shelter
+    tex = propTextures.leanto || propTextures.shelter;
+    w = 4.4 * s;
+    ht = 3.6 * s;
+    shadowRx = 1.75 * s;
+    shadowRz = 1.55 * s;
+    sink = 0.12 * s;
+  } else if (rNum === 4) {
+    // Rung 4 (House): single unified two-story L-shaped stone-and-timber home
+    tex = propTextures.house || propTextures.shelter;
+    w = 5.8 * s;
+    ht = 5.2 * s;
+    shadowRx = 2.65 * s;
+    shadowRz = 2.4 * s;
+    sink = 0.22 * s;
+  } else if (rNum >= 5) {
+    // Rung 5+ (Longhouse / Hall / Stead): single monumental timber-and-stone great hall
+    tex = propTextures.longhouse || propTextures.shelter;
+    w = 6.4 * s;
+    ht = 5.4 * s;
+    shadowRx = 3.0 * s;
+    shadowRz = 2.6 * s;
+    sink = 0.24 * s;
+  }
+
+  const group = createGroundedProp(
+    tex, w, ht, x, z, h,
+    withShadow ? shadowRx : 0, withShadow ? shadowRz : 0,
+    sink, 0xffffff
+  );
+
+  // Higher civic landmarks (Rung 7+ Hall / Rung 8 Stead) keep courtyard accents
+  // without stamping overlapping duplicate cottage sprites.
+  if (rNum >= 7) {
+    const addSpritePart = (partTex, wx, wy, wz, sw, sh) => {
+      if (!partTex) return;
+      const mat = new THREE.SpriteMaterial({ map: partTex, color: 0xffffff, transparent: true, alphaTest: 0.42 });
       const sp = new THREE.Sprite(mat);
       sp.scale.set(sw, sh, 1);
       sp.position.set(wx, wy, wz);
       group.add(sp);
     };
-    const addWing = (wx, wz, wScale, yBoost = 0) => {
-      const ww = w * wScale;
-      const wh = ht * wScale;
-      addSpritePart(propTextures.shelter, wx, wh * 0.5 - 0.14 * s + yBoost, wz, ww, wh);
-    };
-
-    if (rNum === 4) {
-      // Rung 4 (House): timber side annex wing + courtyard storage chest
-      addWing(1.55 * s, -0.18 * s, 0.74);
-      addSpritePart(propTextures.storage, -1.35 * s, 0.36 * s, 0.55 * s, 0.95 * s, 0.88 * s);
-    } else if (rNum >= 5) {
-      // Rung 5+ (Longhouse / Hall / Stead): symmetrical East & West timber wings
-      const wingScale = rNum >= 7 ? 0.84 : 0.76;
-      addWing(-1.75 * s, -0.18 * s, wingScale);
-      addWing(1.75 * s, -0.18 * s, wingScale);
-      addSpritePart(propTextures.storage, -1.45 * s, 0.36 * s, 0.65 * s, 0.95 * s, 0.88 * s);
-    }
-
-    if (rNum >= 7) {
-      // Rung 7+ (Great Hall / Stead): elevated rear upper-keep gable wing + courtyard stone steles & warm hearth
-      addWing(0, -0.52 * s, 0.92, 0.68 * s);
-      addSpritePart(propTextures.landmark, -2.25 * s, 0.65 * s, 0.62 * s, 1.15 * s, 1.42 * s);
-      addSpritePart(propTextures. campfire, 0, 0.34 * s, 0.98 * s, 0.85 * s, 0.74 * s);
-    }
-
+    addSpritePart(propTextures.landmark, -2.5 * s, 0.65 * s, 0.85 * s, 1.1 * s, 1.35 * s);
+    addSpritePart(propTextures.campfire, 0, 0.34 * s, 1.25 * s, 0.85 * s, 0.74 * s);
     if (rNum >= 8) {
-      // Rung 8 (Homestead Manor Stead): grand twin-gabled upper keep + courtyard granary caches & stone stele pair
-      addWing(-0.92 * s, -0.48 * s, 0.82, 0.54 * s);
-      addWing(0.92 * s, -0.48 * s, 0.82, 0.54 * s);
-      addSpritePart(propTextures.landmark, 2.25 * s, 0.65 * s, 0.62 * s, 1.15 * s, 1.42 * s);
-      addSpritePart(propTextures.storage, 1.45 * s, 0.36 * s, 0.65 * s, 0.98 * s, 0.90 * s);
+      addSpritePart(propTextures.landmark, 2.5 * s, 0.65 * s, 0.85 * s, 1.1 * s, 1.35 * s);
+      addSpritePart(propTextures.storage, 1.65 * s, 0.36 * s, 0.95 * s, 0.95 * s, 0.88 * s);
     }
   }
   return group;
@@ -4001,16 +4016,16 @@ function getObjectVisualProfile(rec) {
     }
   }
   if (rawType.includes("stead")) {
-    return { id: "vis_stead", category: "shelter", label: "Homestead Stead", color: 0xffffff, scale: 1.24, structure_rung: 8 };
+    return { id: "vis_stead", category: "shelter", label: "Homestead Stead", color: 0xffffff, scale: 1.72, structure_rung: 8 };
   }
   if (rawType.includes("hall")) {
-    return { id: "vis_hall", category: "shelter", label: "Great Hall", color: 0xffffff, scale: 1.18, structure_rung: 7 };
+    return { id: "vis_hall", category: "shelter", label: "Great Hall", color: 0xffffff, scale: 1.66, structure_rung: 7 };
   }
   if (rawType.includes("longhouse")) {
-    return { id: "vis_longhouse", category: "shelter", label: "Longhouse", color: 0xffffff, scale: 1.14, structure_rung: 5 };
+    return { id: "vis_longhouse", category: "shelter", label: "Longhouse", color: 0xffffff, scale: 1.56, structure_rung: 5 };
   }
   if (rawType === "house" || rawType.includes("house")) {
-    return { id: "vis_house", category: "shelter", label: "House", color: 0xffffff, scale: 1.08, structure_rung: 4 };
+    return { id: "vis_house", category: "shelter", label: "House", color: 0xffffff, scale: 1.32, structure_rung: 4 };
   }
   if (rawType.includes("cabin")) {
     return { id: "vis_cabin", category: "shelter", label: "Cabin", color: 0xffffff, scale: 1.02, structure_rung: 3 };
@@ -4019,20 +4034,20 @@ function getObjectVisualProfile(rec) {
   // with dark water in it. It draws as a shelter category so it sits with
   // the home it belongs to, and it reads as a hole, not a roof.
   if (rawType.includes("cistern")) {
-    return { id: "vis_cistern", category: "shelter", label: "Cistern", color: 0x6f8a94, scale: 0.95, structure_rung: 6 };
+    return { id: "vis_cistern", category: "shelter", label: "Cistern", color: 0x6b7066, scale: 0.72, structure_rung: 6 };
   }
 
   if (rawType.includes("fire") || rawType.includes("hearth") || rawType === "campfire") {
     return { id: "vis_campfire", category: "campfire", label: "Campfire / Hearth", color: 0xffaa44, scale: 1.0 };
   }
   if (rawType.includes("lean") || rawType.includes("leanto")) {
-    return { id: "vis_leanto", category: "shelter", label: "Lean-To", color: 0xffffff, scale: 0.9, structure_rung: 1 };
+    return { id: "vis_leanto", category: "shelter", label: "Lean-To", color: 0xffffff, scale: 0.72, structure_rung: 1 };
   }
   if (rawType.includes("hut")) {
-    return { id: "vis_hut", category: "shelter", label: "Hut", color: 0xffffff, scale: 0.96, structure_rung: 2 };
+    return { id: "vis_hut", category: "shelter", label: "Hut", color: 0xffffff, scale: 0.90, structure_rung: 2 };
   }
   if (rawType.includes("shelter")) {
-    return { id: "vis_shelter", category: "shelter", label: "Shelter", color: 0xffffff, scale: 0.96, structure_rung: 1 };
+    return { id: "vis_shelter", category: "shelter", label: "Shelter", color: 0xffffff, scale: 0.74, structure_rung: 1 };
   }
   if (rawType.includes("roof")) {
     return { id: "vis_roof", category: "shelter", label: "Roof Canopy", color: 0xffffff, scale: 0.95 };
@@ -4395,19 +4410,24 @@ function updatePublicObjectsAndClearings(pn, hb) {
       });
       let shownConstructOnTile = false;
       let shownShelterOnTile = false;
+      let shownCisternOnTile = false;
 
       let tileHasLight = false;
 
       for (const [cat, catList] of Object.entries(byCat)) {
         if (catList.length === 0) continue;
 
-        // Sort so finished higher-rung structures lead the cluster while preserving every object
+        // Sort so finished higher-rung roofed homes lead the cluster (ahead of
+        // cisterns and under-construction projects) while preserving every object.
         catList.sort((a, b) => {
           const aConstruct = a.construction_project && a.construction_stage !== "finished" ? 1 : 0;
           const bConstruct = b.construction_project && b.construction_stage !== "finished" ? 1 : 0;
           if (aConstruct !== bConstruct) return aConstruct - bConstruct;
           const pa = getObjectVisualProfile(a);
           const pb = getObjectVisualProfile(b);
+          const aCistern = (pa && pa.id === "vis_cistern") ? 1 : 0;
+          const bCistern = (pb && pb.id === "vis_cistern") ? 1 : 0;
+          if (aCistern !== bCistern) return aCistern - bCistern;
           const aRung = Number(a.structure_rung || (pa && pa.structure_rung) || 0);
           const bRung = Number(b.structure_rung || (pb && pb.structure_rung) || 0);
           if (aRung !== bRung) return bRung - aRung;
@@ -4467,18 +4487,26 @@ function updatePublicObjectsAndClearings(pn, hb) {
               shownConstructOnTile = true;
               placedConstructPositions.push({ x: ox, z: oz });
             }
-          } else if (cat === "shelter" && (!prof || prof.id !== "vis_cistern")) {
+          } else if (prof && prof.id === "vis_cistern") {
+            if (shownCisternOnTile) {
+              culledDuplicate = true;
+            } else {
+              shownCisternOnTile = true;
+              effScale = profScale;
+            }
+          } else if (cat === "shelter") {
             if (shownShelterOnTile || (prof && prof.id === "vis_roof")) {
               culledDuplicate = true;
             } else {
-              const minSep = profRung >= 7 ? 3.2 : 2.65;
+              const minSep = profRung >= 5 ? 3.5 : (profRung >= 4 ? 3.0 : (profRung <= 1 ? 2.1 : 2.6));
               const tooClose = placedShelterPositions.some(
-                p => Math.hypot(p.x - ox, p.z - oz) < minSep
+                p => Math.hypot(p.x - ox, p.z - oz) < Math.max(minSep, p.rung >= 5 ? 3.4 : 2.2)
               );
               if (tooClose) {
                 culledDuplicate = true;
               } else {
                 shownShelterOnTile = true;
+                effScale = profScale;
                 placedShelterPositions.push({ x: ox, z: oz, rung: profRung });
               }
             }
@@ -4527,12 +4555,17 @@ function updatePublicObjectsAndClearings(pn, hb) {
               effScale, profTint
             );
           } else if (prof && prof.id === "vis_cistern") {
-            // Phase 10QF: a cistern is a supply, not a shelter - it must not
-            // draw as the generic shelter hut.
-            propMesh = createCisternSprite(ox, oz, oh, effScale, withShadow, profTint);
+            // Phase 10QF: a cistern is a supply, not a shelter - place it neatly
+            // beside the left courtyard steps when sharing a tile with a home.
+            const bigHome = (tileMaxRung.get(tid) || 0) >= 4;
+            const cx = hasFinishedShelterOnTile ? (px - (bigHome ? 2.25 : 1.35)) : ox;
+            const cz = hasFinishedShelterOnTile ? (pz + (bigHome ? 0.95 : 1.05)) : oz;
+            const ch = getTerrainHeight(cid, cx, cz);
+            propMesh = createCisternSprite(cx, cz, ch, effScale, withShadow, profTint);
           } else if (prof && prof.id === "vis_garden") {
-            const gx = hasFinishedShelterOnTile ? (px + 1.35) : ox;
-            const gz = hasFinishedShelterOnTile ? (pz + 1.15) : oz;
+            const bigHome = (tileMaxRung.get(tid) || 0) >= 4;
+            const gx = hasFinishedShelterOnTile ? (px + (bigHome ? 1.90 : 1.35)) : ox;
+            const gz = hasFinishedShelterOnTile ? (pz + (bigHome ? 1.35 : 1.15)) : oz;
             const gh = getTerrainHeight(cid, gx, gz);
             propMesh = createGardenSprite(gx, gz, gh, effScale);
           } else if (cat === "shelter") {
