@@ -450,6 +450,7 @@ _VALID_ACTIONS = frozenset({
     "hew_timber",
     "plant_crop",
     "harvest_crop",
+    "give",
 })
 
 
@@ -588,6 +589,7 @@ _ACTION_SCHEMAS: dict[str, frozenset[str]] = {
     "hew_timber": frozenset({"action_type", "reason", "tool", "tile_id", "target_id"}),
     "plant_crop": frozenset({"action_type", "target_id", "target_object_id", "resource_kind", "reason"}),
     "harvest_crop": frozenset({"action_type", "target_id", "target_object_id", "reason"}),
+    "give": frozenset({"action_type", "materials", "resource_kind", "amount", "recipient", "reason"}),
 }
 
 
@@ -860,6 +862,44 @@ def validate_action_exact(raw: dict, context_agent_id: str) -> list[str]:
             err = _check_length(raw["target_id"], _MAX_TARGET_CHARS, "action:target_id")
             if err:
                 errors.append(err)
+
+    elif at == "give":
+        mats = raw.get("materials")
+        rk = raw.get("resource_kind")
+        if mats is not None:
+            if not isinstance(mats, dict) or not mats:
+                errors.append("action:empty_materials")
+            else:
+                total = 0
+                for kind, qty in mats.items():
+                    if not isinstance(kind, str) or not kind.strip():
+                        errors.append("action:empty_material_kind")
+                        continue
+                    if not isinstance(qty, int) or isinstance(qty, bool) or qty <= 0:
+                        errors.append(f"action:bad_material_amount_{kind}:{str(qty)[:24]}")
+                        continue
+                    total += qty
+                if total > _MAX_BUILD_MATERIAL_TOTAL:
+                    errors.append("action:materials_total_too_large")
+        elif isinstance(rk, str) and rk.strip():
+            err = _check_length(rk, _MAX_TARGET_CHARS, "action:resource_kind")
+            if err:
+                errors.append(err)
+            amt = raw.get("amount", 1)
+            if not isinstance(amt, int) or isinstance(amt, bool) or amt <= 0:
+                errors.append(f"action:bad_amount:{str(amt)[:24]}")
+            elif amt > _MAX_BUILD_MATERIAL_TOTAL:
+                errors.append("action:materials_total_too_large")
+        else:
+            errors.append("action:missing_give_items")
+        for opt_field, max_len in (("recipient", _MAX_TARGET_CHARS), ("reason", _MAX_REASON_CHARS)):
+            val = raw.get(opt_field)
+            if val is not None:
+                err = _check_length(val, max_len, f"action:{opt_field}")
+                if err:
+                    errors.append(err)
+                elif _casefolded_contaminated(val):
+                    errors.append(f"action:contaminated_{opt_field}")
 
     return errors
 
@@ -1528,6 +1568,7 @@ Available actions:
 - attack: strike an animal standing on your tile or beside it (requires: target_id) - a deer killed drops 4 meat; a wolf struck and defeated leaves 2 meat and flees the area; a snake struck and defeated leaves 1 meat. Tools matter: spears, axes, and iron strike decisively in one blow; bare hands require two strikes. Wolves will not enter the light of a fire
 - offer_food: offer one unit of animal food to an adjacent cow or horse (requires: target_id, resource_kind, reason) - accepted animal foods are wild_berries, edible_roots, wild_apples, wild_grain, and fiber_plants
 - milk_animal: milk an adjacent tamed cow when milk is ready (requires: target_id, reason)
+- give: hand items from your belongings directly to your partner when they are on your tile or an adjacent tile (requires: materials dict like {"stone_axe": 1, "fresh_water": 5} or resource_kind with optional amount, and reason; optional: recipient) — transfers tools, timber, food, or water without needing a container
 """
 
 # Phase 10RJ: a COLLAPSED body's menu, rendered from the SAME tuple the runtime
@@ -2463,10 +2504,16 @@ def build_system_prompt(context: AgentContext) -> str:
                 f"that tile they draw on the food and fresh_water you "
                 f"carry, and on anything left in objects there.")
         else:
+            pdist = partner_state.get("distance")
+            in_reach = (
+                " (within reach for give)"
+                if isinstance(pdist, (int, float)) and not isinstance(pdist, bool) and pdist <= 1
+                else ""
+            )
             settlement_lines.append(
                 f"Fact: your partner is at "
                 f"{partner_state.get('tile_id', 'an unknown tile')}"
-                f"{partner_bearing}, "
+                f"{partner_bearing}{in_reach}, "
                 f"vitality {partner_state.get('vitality', 100):g}, thirst "
                 f"{partner_state.get('thirst', 0):g}, hunger "
                 f"{partner_state.get('hunger', 0):g}, state "

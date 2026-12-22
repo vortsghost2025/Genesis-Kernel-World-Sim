@@ -5045,7 +5045,148 @@ class FirstPairRuntime:
             return self._execute_plant_crop(agent_ref, action, heartbeat_number)
         if action_type == "harvest_crop":
             return self._execute_harvest_crop(agent_ref, action, heartbeat_number)
+        if action_type == "give":
+            return self._execute_give(agent_ref, action, heartbeat_number)
         return {"status": "unknown_action", "action": action}
+
+    def _execute_give(
+        self, agent_ref: str, action: dict, heartbeat_number: int
+    ) -> dict:
+        """Direct partner hand-off (Phase 10VC): transfer items to your partner
+        when standing on the same tile or an adjacent tile, preserving food
+        spoilage lots and crafted tool condition."""
+        partner_ref = self._eve_ref if agent_ref == self._adam_ref else self._adam_ref
+        sender_pos = str(self._world_state.tile_occupancy.get(agent_ref) or "")
+        partner_pos = str(self._world_state.tile_occupancy.get(partner_ref) or "")
+        if not sender_pos or not partner_pos:
+            return {"status": "rejected", "reason": "Position unavailable for hand-off"}
+
+        # Parse requested items from `materials` dict or `resource_kind` + `amount`
+        items: dict[str, int] = {}
+        raw_mats = action.get("materials")
+        if isinstance(raw_mats, dict) and raw_mats:
+            for k, v in raw_mats.items():
+                if not isinstance(k, str) or not k.strip():
+                    return {"status": "rejected", "reason": "Empty resource kind in give"}
+                if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+                    return {"status": "rejected", "reason": f"Invalid quantity for {k}: {v}"}
+                items[k.strip()] = items.get(k.strip(), 0) + v
+        else:
+            rk = action.get("resource_kind")
+            amt = action.get("amount", 1)
+            if not isinstance(rk, str) or not rk.strip():
+                return {"status": "rejected", "reason": "Specify materials dict or resource_kind to give"}
+            if not isinstance(amt, int) or isinstance(amt, bool) or amt <= 0:
+                return {"status": "rejected", "reason": f"Invalid quantity for {rk}: {amt}"}
+            items[rk.strip()] = amt
+
+        # Proximity check: same tile or adjacent tile (Chebyshev distance <= 1 on same continent)
+        if sender_pos != partner_pos:
+            sxy = self._tile_xy(sender_pos)
+            pxy = self._tile_xy(partner_pos)
+            same_continent = (
+                sender_pos.split("_gen_")[0] == partner_pos.split("_gen_")[0]
+                if "_gen_" in sender_pos and "_gen_" in partner_pos
+                else True
+            )
+            if sxy is None or pxy is None or not same_continent:
+                return {
+                    "status": "rejected",
+                    "reason": (
+                        f"Your partner is at {partner_pos}, out of hand-off reach; "
+                        f"move onto their tile or an adjacent tile to give items."
+                    ),
+                }
+            dist = max(abs(sxy[0] - pxy[0]), abs(sxy[1] - pxy[1]))
+            if dist > 1:
+                return {
+                    "status": "rejected",
+                    "reason": (
+                        f"Your partner is at {partner_pos} ({dist} tiles away); "
+                        f"move onto their tile or an adjacent tile to give items."
+                    ),
+                }
+
+        # Atomic inventory verification: sender must hold every requested item
+        holdings = self._get_agent_inventory(agent_ref)
+        shortages = [
+            f"{k} (need {qty}, hold {int(holdings.get(k, 0) or 0)})"
+            for k, qty in sorted(items.items())
+            if int(holdings.get(k, 0) or 0) < qty
+        ]
+        if shortages:
+            return {
+                "status": "rejected",
+                "reason": f"Insufficient holdings to give: {', '.join(shortages)}",
+            }
+
+        self._ensure_life_state(agent_ref, heartbeat_number)
+        self._ensure_life_state(partner_ref, heartbeat_number)
+
+        # Capture food lots and tool condition states BEFORE inventory mutation
+        transferred_food_lots: dict[str, list[dict]] = {}
+        for kind, qty in items.items():
+            if kind in survival.SPOILAGE_LIFETIME_HB:
+                taken = self._remove_food_lots(agent_ref, kind, qty)
+                taken_qty = sum(lot["quantity"] for lot in taken)
+                if taken_qty < qty:
+                    taken.append({"quantity": qty - taken_qty, "born_hb": int(heartbeat_number)})
+                transferred_food_lots[kind] = taken
+
+        transferred_tools: dict[str, list[int]] = {}
+        tc_state = dict(self._world_state.tool_condition or {})
+        sender_tc = dict(tc_state.get(agent_ref) or {})
+        partner_tc = dict(tc_state.get(partner_ref) or {})
+        for kind, qty in items.items():
+            if kind in _TOOL_DURABILITY:
+                full = _TOOL_DURABILITY[kind]
+                pool = sorted(
+                    self._clean_tool_states(sender_tc.get(kind), full),
+                    reverse=True,
+                )
+                give_vals: list[int] = []
+                for _ in range(qty):
+                    give_vals.append(pool.pop(0) if pool else full)
+                if pool:
+                    sender_tc[kind] = sorted(pool)
+                else:
+                    sender_tc.pop(kind, None)
+                dest_pool = self._clean_tool_states(partner_tc.get(kind), full)
+                dest_pool.extend(give_vals)
+                partner_tc[kind] = sorted(dest_pool)
+                transferred_tools[kind] = give_vals
+
+        # Apply atomic inventory deltas
+        modify_inventory_batch(self._store, agent_ref, {k: -v for k, v in items.items()})
+        modify_inventory_batch(self._store, partner_ref, dict(items))
+
+        # Apply preserved food freshness lots to recipient
+        if transferred_food_lots:
+            freshness = dict(self._world_state.food_freshness or {})
+            partner_fresh = dict(freshness.get(partner_ref) or {})
+            for kind, lots in transferred_food_lots.items():
+                existing = self._clean_food_lots(partner_fresh.get(kind))
+                existing.extend(lots)
+                partner_fresh[kind] = sorted(existing, key=lambda lot: lot["born_hb"])
+            freshness[partner_ref] = partner_fresh
+            self._world_state.food_freshness = freshness
+
+        # Apply preserved tool condition states
+        if transferred_tools:
+            tc_state[agent_ref] = sender_tc
+            tc_state[partner_ref] = partner_tc
+            self._world_state.tool_condition = tc_state
+
+        save_world_state(self._store, self._world_state)
+        summary = ", ".join(f"{v} {k}" for k, v in sorted(items.items()))
+        return {
+            "status": "success",
+            "recipient": partner_ref,
+            "transferred": dict(items),
+            "from_tile": sender_pos,
+            "to_tile": partner_pos,
+            "detail": f"Handed {summary} to {partner_ref}.",
+        }
 
     def _execute_hew_timber(self, agent_ref: str, action: dict, heartbeat_number: int) -> dict:
         """Causal tree felling: converts trees on tile into heavy structural timber."""

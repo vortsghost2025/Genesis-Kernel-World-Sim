@@ -7173,6 +7173,8 @@ function getAgentActionAtHb(pn, ref, hb) {
     label = "Inspecting Object";
   } else if (actType === "eat") {
     label = "Nourishing";
+  } else if (actType === "give") {
+    label = "Sharing Supplies";
   } else if (actType === "leave_public_message" || actType === "ask_human") {
     label = "Civilization Council";
   } else if (actType === "request_capability") {
