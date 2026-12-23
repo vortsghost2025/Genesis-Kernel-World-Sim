@@ -306,7 +306,11 @@ def _horse_step(entity: dict, tile: tuple[int, int],
                 agent_xys: list[tuple[int, int]],
                 rng: random.Random,
                 signal_xys: list[tuple[int, int]] | None = None) -> tuple[int, int]:
-    if not entity.get("tamed") and entity.get("trust", 0) == 0:
+    if entity.get("tamed"):
+        if any(_dist(tile, axy) <= 1 for axy in (agent_xys or [])):
+            return tile
+        return _bounded_anchor_step(entity, tile, rng)
+    if entity.get("trust", 0) == 0:
         nearest = min(
             (_dist(tile, axy) for axy in agent_xys),
             default=999,

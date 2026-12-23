@@ -1676,6 +1676,27 @@ class FirstPairRuntime:
                     return True
         return False
 
+    def _tamed_horse_near(self, position: str) -> dict | None:
+        """Return the closest tamed horse within 1 tile of `position`, if any."""
+        pxy = self._tile_xy(position or "")
+        if pxy is None:
+            return None
+        best = None
+        best_dist = 999
+        for entity in getattr(self._world_state, "fauna", []) or []:
+            if not isinstance(entity, dict):
+                continue
+            if entity.get("kind") != "horse" or not entity.get("tamed"):
+                continue
+            tile = entity.get("tile")
+            if not isinstance(tile, (list, tuple)) or len(tile) != 2:
+                continue
+            dist = max(abs(pxy[0] - int(tile[0])), abs(pxy[1] - int(tile[1])))
+            if dist <= 1 and dist < best_dist:
+                best = entity
+                best_dist = dist
+        return best
+
     def _road_two_step(self, position: str, adjacent: list[str]) -> list[str]:
         """Two-step reachable tiles from a road tile: for each 1-step
         neighbor, its 1-step neighbors (excluding the starting tile).
@@ -2953,7 +2974,11 @@ class FirstPairRuntime:
                 # to 2 travel edges per heartbeat.
                 adjacent = self._get_effective_adjacency(position)
                 available_moves = [t for t in adjacent if t != position]
-                if self._on_road_tile(position):
+                downed_here = bool(self._vitals_for(agent_ref).get("downed"))
+                if not downed_here and (
+                    self._on_road_tile(position)
+                    or self._tamed_horse_near(position) is not None
+                ):
                     two_step = self._road_two_step(position, adjacent)
                     for t in two_step:
                         if t not in available_moves and t != position:
@@ -6179,9 +6204,18 @@ class FirstPairRuntime:
         if current_pos is None:
             current_pos = self._habitat["starting_tile_ids"].get(agent_ref)
 
-        # Adjacent-only movement (fog-derived or legacy policy)
+        # Adjacent-only movement (fog-derived or legacy policy), extended to
+        # 2 travel edges when standing on a road or riding a tamed horse
+        # (never while collapsed).
         adjacent = self._get_effective_adjacency(current_pos)
-        if target not in adjacent:
+        downed = bool(self._vitals_for(agent_ref).get("downed"))
+        riding_horse = None if downed else self._tamed_horse_near(current_pos)
+        reachable = list(adjacent)
+        if not downed and (self._on_road_tile(current_pos) or riding_horse is not None):
+            for t in self._road_two_step(current_pos, adjacent):
+                if t not in reachable and t != current_pos:
+                    reachable.append(t)
+        if target not in reachable:
             return {"status": "blocked", "reason": f"Cannot move from {current_pos} to {target}: not adjacent (adjacent: {adjacent})"}
 
         # Co-location is permitted on any valid traversable tile
@@ -6190,7 +6224,17 @@ class FirstPairRuntime:
         # design decision and the operator approved the generalization)
 
         self._world_state.tile_occupancy[agent_ref] = target
-        return {"status": "success", "from": current_pos, "to": target}
+        outcome: dict[str, Any] = {"status": "success", "from": current_pos, "to": target}
+        if target not in adjacent:
+            outcome["two_step"] = True
+        if riding_horse is not None:
+            txy = self._tile_xy(target or "")
+            if txy is not None:
+                riding_horse["tile"] = [txy[0], txy[1]]
+                riding_horse["anchor_tile"] = [txy[0], txy[1]]
+                save_world_state(self._store, self._world_state)
+            outcome["mounted"] = riding_horse.get("id")
+        return outcome
 
     def _execute_create_public_object(self, agent_ref: str, action: dict, heartbeat_number: int) -> dict:
         view = self._agent_view(agent_ref)

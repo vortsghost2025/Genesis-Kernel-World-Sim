@@ -1555,7 +1555,7 @@ Available actions:
 - leave_public_message: leave a public message (requires: message, recipient)
 - ask_human: ask a question to the human operator (requires: question_id, question, reason_for_asking, requested_human_capability, urgency)
 - request_capability: request a new capability from the human (requires: capability_id, capability_reason)
-- move: move to an adjacent tile (requires: target_tile, reason) — you may move only one edge per heartbeat; only to tiles listed in available_moves. If you are standing on a tile with a road object, you may move up to two edges in one heartbeat to any tile in available_moves
+- move: move to an adjacent tile (requires: target_tile, reason) — you may move only one edge per heartbeat; only to tiles listed in available_moves. If you are standing on a tile with a road object or within one tile of a tamed horse, you may move up to two edges in one heartbeat to any tile in available_moves (a tamed horse travels with you)
 - gather: collect a resource from your current tile (requires: resource_kind, reason) — only resources visible in your observation can be gathered; gathering requires no capability grant, it is yours by default. Holding tools (stone/iron axe, woven basket) increases gathering yield
 - revise_charter: rewrite your charter (requires: charter_text) — your charter is a short statement in your own words of who you are, what you have committed to, and what you refuse to forget; it is shown to you verbatim at every heartbeat and is never summarized, compressed, or forgotten by the runtime
 - build: construct something from resources you hold (requires: object_id, object_type, description, tile_id, materials dict like {"stone": 3} or {"wood": 4}; optional: addon_to referencing an existing adjacent structure to build a multi-room compound) — you may spend what your belongings list shows. Building functional types gives permanent effects: 'shelter', 'cabin', 'hut', or 'roof' shelters your tile and adjacent tiles from cold and storms; 'shelter_stable' protects domestic animals from wolves and wandering; 'storage_cellar' keeps food for a lifetime equal to its base life multiplied by 4 + the connected home footprint and shares a food budget equal to 20 units times the connected home footprint; 'enclosed_garden' enables crop planting; 'campfire' or 'hearth' provides warmth (radiating throughout connected compound rooms); 'crafting_surface' enables tool crafting
@@ -1566,7 +1566,7 @@ Available actions:
 - eat: eat one unit of a food you are carrying (requires: resource_kind) — satisfies hunger; the observation's self_body shows your body's state, environment shows the hour and temperature. Hunger rises each heartbeat; at 88+ vitality drains. Scale: 0 = full, 100 = starving; eating lowers hunger toward 0.
 - drink: drink water (requires: reason; optional: source, resource_kind, target_object_id) — exactly three forms work, and nothing else does. (1) From your CURRENT TILE: leave source empty, or set source to the exact word "tile"; the environment states whether your current tile is drinkable; satisfies thirst by 75. (2) From what you CARRY: set source to the exact word "carried" (or set resource_kind to "fresh_water"); satisfies thirst by 55. (3) From a VESSEL: set target_object_id to a clay_pot on your tile or the tile beside it that holds fresh_water; satisfies thirst by 55. "carried" is a source VALUE, not a name to combine: writing source "carried fresh_water" is none of those three and is refused. Thirst rises each heartbeat; at 88+ vitality drains. Scale: 0 = fully hydrated, 100 = dehydrated; drinking lowers thirst toward 0. Rain is not a drink source.
 - attack: strike an animal standing on your tile or beside it (requires: target_id) - a deer killed drops 4 meat; a wolf struck and defeated leaves 2 meat and flees the area; a snake struck and defeated leaves 1 meat. Tools matter: spears, axes, and iron strike decisively in one blow; bare hands require two strikes. Wolves will not enter the light of a fire
-- offer_food: offer one unit of animal food to an adjacent cow or horse (requires: target_id, resource_kind, reason) - accepted animal foods are wild_berries, edible_roots, wild_apples, wild_grain, and fiber_plants
+- offer_food: offer one unit of animal food to an adjacent cow or horse (requires: target_id, resource_kind, reason) - accepted animal foods are wild_berries, edible_roots, wild_apples, wild_grain, and fiber_plants. A tamed cow produces milk; a tamed horse travels with you and lets you move up to two edges per heartbeat
 - milk_animal: milk an adjacent tamed cow when milk is ready (requires: target_id, reason)
 - give: hand items from your belongings directly to your partner when they are on your tile or an adjacent tile (requires: materials dict like {"stone_axe": 1, "fresh_water": 5} or resource_kind with optional amount, and reason; optional: recipient) — transfers tools, timber, food, or water without needing a container
 """
@@ -1684,9 +1684,14 @@ def _format_fauna_lines(obs_or_fauna_obs: dict) -> list[str]:
                     state = "untamed"
 
                 if state == "tamed":
-                    lines.append(
-                        f"A horse is nearby{dist_str}; it is tamed [id: {animal_id}]."
-                    )
+                    if dist is not None and dist <= 1:
+                        lines.append(
+                            f"A horse is nearby (adjacent); it is tamed [id: {animal_id}]. It travels with you and lets you move up to two edges per heartbeat."
+                        )
+                    else:
+                        lines.append(
+                            f"A horse is nearby{dist_str}; it is tamed [id: {animal_id}]."
+                        )
                 else:
                     if dist is not None and dist <= 1:
                         lines.append(
